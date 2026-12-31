@@ -4,7 +4,9 @@ import tailwindcss from '@tailwindcss/vite';
 import { VitePWA } from 'vite-plugin-pwa';
 import path from 'node:path';
 
-const base = process.env.VITE_BASE_PATH || './';
+const rawBase = process.env.VITE_BASE_PATH || './';
+const base = rawBase === './' ? './' : rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
+const pwaScope = base === './' ? '.' : base;
 
 export default defineConfig({
   base,
@@ -19,8 +21,16 @@ export default defineConfig({
     VitePWA({
       registerType: 'autoUpdate',
       injectRegister: 'auto',
-      includeAssets: ['icons/icon.svg', 'icons/apple-touch-icon.png', 'luts/*.cube', 'samples/*.jpg'],
+      scope: base === './' ? undefined : base,
+      includeAssets: [
+        'cover.svg',
+        'icons/icon.svg',
+        'icons/apple-touch-icon.png',
+        'luts/*.cube',
+        'samples/*.jpg',
+      ],
       manifest: {
+        id: pwaScope,
         name: 'AI Color Grading Studio',
         short_name: 'ColorStudio',
         description: 'Local-first GPU photo color grading studio with open AI Color Grading Protocol (CGP).',
@@ -28,8 +38,8 @@ export default defineConfig({
         background_color: '#0b0c10',
         display: 'standalone',
         orientation: 'any',
-        start_url: '.',
-        scope: '.',
+        start_url: pwaScope,
+        scope: pwaScope,
         icons: [
           {
             src: 'icons/icon-192.png',
@@ -52,6 +62,7 @@ export default defineConfig({
       workbox: {
         globPatterns: ['**/*.{js,css,html,ico,png,svg,jpg,webp,cube,wasm}'],
         maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
+        navigateFallback: base === './' ? 'index.html' : `${base}index.html`,
         runtimeCaching: [],
       },
     }),

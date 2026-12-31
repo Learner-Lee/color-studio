@@ -205,7 +205,22 @@ AI_Color_Grading_Studio/
 
 ---
 
-## 8. 自动化验收与质量门槛（Definition of Done）
+## 8. 生产部署方案（自有博客子路径挂载）
+
+- **目标线上地址**：`https://web.alenli.cn/about/color-studio/`（挂载于主机 `root@100.127.72.36` 的现有博客 Nginx 站点 `/etc/nginx/sites-available/blog` 下，保留原有 Next.js `/about` 页面零冲突）。
+- **静态目录**：`/var/www/color-studio/`（归属 `www-data:www-data`，沿用服务器现有 `/var/www/pdf/` 与 `/etc/nginx/snippets/web-fardrop.conf` 规范）。
+- **Nginx 片段配置**：`/etc/nginx/snippets/color-studio.conf`（仓库内版本化文件见 `deploy/blog-server/color-studio.conf`），通过 `include /etc/nginx/snippets/color-studio.conf;` 引入主站配置：
+  - `/about/color-studio` → `301` 跳转至 `/about/color-studio/`，确保相对资源与 PWA 作用域一致；
+  - `/about/color-studio/assets/*` → `Cache-Control: public, max-age=31536000, immutable`，显式声明 `.js/.mjs/.css/.wasm` MIME；
+  - `/about/color-studio/sw.js` → `no-cache, no-store, must-revalidate`；
+  - `/about/color-studio/manifest.webmanifest` → `application/manifest+json`，PWA `scope`、`start_url` 与 `id` 严格限定为 `/about/color-studio/`，避免影响博客根域名 `/manifest.json` 与其他应用；
+  - 同时提供 `public/cover.svg`（`https://web.alenli.cn/about/color-studio/cover.svg`），便于直接在博客 `/about` 页面中新增入口卡片。
+- **构建与一键发布**：使用 `npm run build:blog`（`VITE_BASE_PATH=/about/color-studio/`）或执行 `bash deploy/blog-server/deploy.sh` 完成增量 rsync 同步与 Nginx 热重载。
+- **备选静态托管**：同时保留 Cloudflare Pages / Vercel / GitHub Pages 配置作为通用静态托管备选。
+
+---
+
+## 9. 自动化验收与质量门槛（Definition of Done）
 
 1. **恒等性红线**：所有参数为默认值时，输入经 GPU 渲染与导出后的像素值与原图误差为 `0`（或浮点舍入 ≤ 1/255）。
 2. **预览与导出一致性**：代理预览与原分辨率分块导出在同采样尺寸下色彩与暗角/颗粒观感一致，分块接缝零伪影。

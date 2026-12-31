@@ -98,8 +98,13 @@ npm run preview
 
 ## 静态网站部署指南
 
-本项目为 **100% 纯前端静态应用**，无需任何后端服务器、数据库或 API Key，且 Phase 1 不依赖 `SharedArrayBuffer`，可直接部署至任意静态托管平台：
+本项目为 **100% 纯前端静态应用**，无需任何后端服务器、数据库或 API Key，且 Phase 1 不依赖 `SharedArrayBuffer`：
 
+- **自有博客子路径部署（当前生产目标：`https://web.alenli.cn/about/color-studio/`）**：
+  - 构建子路径专版（含严格限定在 `/about/color-studio/` 的 PWA Scope）：`npm run build:blog`
+  - Nginx 片段配置：[deploy/blog-server/color-studio.conf](file:///Users/alen/project/AI_Color_Grading_Studio/deploy/blog-server/color-studio.conf)（安装在 `/etc/nginx/snippets/color-studio.conf`，静态目录 `/var/www/color-studio/`，零影响原 `/about` 页面）
+  - 一键重新发布脚本：[deploy/blog-server/deploy.sh](file:///Users/alen/project/AI_Color_Grading_Studio/deploy/blog-server/deploy.sh)（执行 `bash deploy/blog-server/deploy.sh` 即可构建并 rsync 至 `root@100.127.72.36`）
+  - 博客 `/about` 卡片封面图已内置：`https://web.alenli.cn/about/color-studio/cover.svg`
 - **Cloudflare Pages**：构建命令 `npm run build`，输出目录 `dist`；可选复制 [deploy/cloudflare/_headers](file:///Users/alen/project/AI_Color_Grading_Studio/deploy/cloudflare/_headers) 至 `public/_headers`。
 - **Vercel**：直接使用根目录与 [deploy/vercel/vercel.json](file:///Users/alen/project/AI_Color_Grading_Studio/deploy/vercel/vercel.json) 配置。
 - **GitHub Pages**：将 [deploy/github-pages/deploy.yml](file:///Users/alen/project/AI_Color_Grading_Studio/deploy/github-pages/deploy.yml) 复制到 `.github/workflows/deploy.yml` 即可自动构建发布（默认相对路径 `VITE_BASE_PATH=./`）。

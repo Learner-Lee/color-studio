@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#141620" />
+      <stop offset="100%" stop-color="#090a0e" />
+    </linearGradient>
+    <linearGradient id="ring" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#f59e0b" />
+      <stop offset="50%" stop-color="#ec4899" />
+      <stop offset="100%" stop-color="#06b6d4" />
+    </linearGradient>
+    <linearGradient id="glow" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#f59e0b" stop-opacity="0.18" />
+      <stop offset="100%" stop-color="#06b6d4" stop-opacity="0.18" />
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="630" fill="url(#bg)" />
+  <circle cx="920" cy="315" r="260" fill="url(#glow)" />
+  <circle cx="920" cy="315" r="158" fill="none" stroke="url(#ring)" stroke-width="28" />
+  <circle cx="920" cy="315" r="92" fill="none" stroke="#ffffff" stroke-opacity="0.14" stroke-width="8" />
+  <path d="M842 380 C882 350, 902 276, 938 250 C962 232, 982 228, 1004 226" fill="none" stroke="#fafafa" stroke-width="14" stroke-linecap="round" />
+  <circle cx="842" cy="380" r="11" fill="#06b6d4" />
+  <circle cx="928" cy="258" r="11" fill="#f59e0b" />
+  <circle cx="1004" cy="226" r="11" fill="#ec4899" />
+
+  <rect x="88" y="156" width="136" height="34" rx="17" fill="#f59e0b" fill-opacity="0.16" stroke="#f59e0b" stroke-opacity="0.45" />
+  <text x="156" y="178" text-anchor="middle" fill="#fbbf24" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="16" font-weight="700">CGP v1.0 · GPU</text>
+  <text x="88" y="266" fill="#ffffff" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="58" font-weight="700">AI Color Grading</text>
+  <text x="88" y="334" fill="#ffffff" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="58" font-weight="700">Studio</text>
+  <text x="88" y="402" fill="#a1a1aa" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="26">AI 审美决策 · 本地 WebGL2 浮点调色引擎</text>
+  <text x="88" y="446" fill="#71717a" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="21">Local-First · Privacy-First · 3D LUT · HSL · Curves · PWA</text>
+</svg>
