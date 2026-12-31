@@ -1,0 +1,215 @@
+# AI Color Grading Studio — 架构设计与实施计划
+
+> **核心理念**：AI 负责理解画面、审美分析与调色决策；浏览器本地 GPU 引擎负责高精度、非破坏性渲染与导出。原始素材永不上传至应用服务器。
+
+---
+
+## 1. 产品定位与核心设计原则
+
+- **Mobile First**：移动端优先，重点保障 iPhone Safari（安全区、手势防误触、内存回收恢复、相册保存）与 Android Chrome 体验，同时提供独立布局的桌面端专业工作台。
+- **AI First & Model Agnostic**：以版本化开放协议 **Color Grading Protocol (CGP)** 连接任意多模态大模型（Gemini / ChatGPT / Claude 等），Phase 1 采用「外部 AI + 本地引擎」零 Key 分离架构，Phase 4 可扩展用户自带 Key（BYOK）自动化模式。
+- **Local First & Privacy First**：纯前端静态架构，无业务后端与数据库，不接入默认追踪 SDK，原始照片与视频完全在本地处理。
+- **Non-destructive & Professional Quality**：非破坏性编辑（调色与裁剪/旋转均以参数保存，原图永不被覆盖），线性光与感知色彩空间分离，浮点 GPU 渲染，预览与原分辨率导出色彩严格一致。
+- **Progressive Enhancement & Honesty**：基于运行时能力检测自动选择最佳解码与渲染路径，对浏览器不支持的格式/特性给出透明提示与降级策略，绝不伪造支持。
+
+---
+
+## 2. 技术栈与运行时兼容策略
+
+| 维度 | 选型与策略 | 说明 |
+| --- | --- | --- |
+| **前端框架** | React 19 + TypeScript 5 + Vite 6 + Tailwind CSS v4 | 严格类型安全、极速构建、原生静态托管友好 |
+| **状态与校验** | Zustand（含 Undo/Redo 历史中间件）+ Zod | 渲染引擎完全独立于 React 组件树，避免 UI 重渲染阻塞 GPU |
+| **GPU 渲染引擎** | 统一 `RenderBackend` 抽象；**Phase 1 主引擎 WebGL 2.0（`RGBA16F` 半浮点管线）**，Phase 2 叠加 **WebGPU** 渐进增强 | 保证 iOS Safari / Android / 桌面高兼容性；实现 `webglcontextlost` 自动重建；双后端共享统一数学规范并通过像素一致性回归测试 |
+| **图片解码** | 原生 `createImageBitmap` + EXIF Orientation 统一规范化；HEIC 在 Safari 走原生硬件解码，其他浏览器**按需动态懒加载 `libheif` WASM** | 避免给 iPhone Safari 增加不必要的 WASM 体积和内存开销 |
+| **RAW 解码（Phase 2）** | LibRaw WASM（Web Worker 后台执行） | 真实 RAW 传感器数据解码，绝不使用内嵌 JPEG 预览图替代最终处理 |
+| **视频管线（Phase 3）** | 优先 **WebCodecs + 纯 JS 封装器（`mp4box.js` / `mp4-muxer`）**；单线程 `FFmpeg.wasm` 作为降级兼容 | 避免依赖 `SharedArrayBuffer` / COOP-COEP 头导致 GitHub Pages 部署失败 |
+| **本地持久化** | IndexedDB / OPFS + PWA (`vite-plugin-pwa`) | 导入原图与工程实时草稿持久化，解决 iOS Safari 切去外部 AI 后被系统杀后台丢图的问题 |
+| **元数据与导出** | 纯前端 EXIF/ICC/HDR Gain Map 解析 + 导出二进制 ICC Profile & 可选 EXIF（支持移除 GPS）写入 | 防止浏览器 `canvas.toBlob` 静默丢失 Display P3 ICC 或隐私位置泄露；移动端导出优先调用 `navigator.share({ files })` 直接存入系统相册 |
+| **质量保障** | Vitest（单元 & 算法数学测试）+ Playwright（真实 WebGL 渲染、预览/导出像素一致性、移动端视口与离线 PWA 测试） | 自动守护「默认参数零色差」「预览=导出」「坏 JSON 安全容错」红线 |
+
+---
+
+## 3. 项目目录结构（引擎与 UI 严格解耦）
+
+```text
+AI_Color_Grading_Studio/
+├── docs/
+│   ├── implementation_plan.md     # 本实施计划
+│   ├── cgp-v1-spec.md             # Color Grading Protocol v1.0 完整规范与 Schema
+│   ├── color-pipeline.md          # 色彩空间、渲染管线顺序与核心调色算法数学文档
+│   └── compatibility.md           # 浏览器、格式、色彩空间与性能兼容矩阵
+├── public/
+│   ├── icons/                     # PWA 图标与 Apple Touch Icon
+│   ├── samples/                   # 内置 CC0 演示样片（无需 AI 即可秒级试用）
+│   └── luts/                      # 原创内置 .cube 3D LUT 预设
+├── src/
+│   ├── core/
+│   │   ├── cgp/                   # CGP v1.0 类型、Zod Schema、宽容清洗/修复解析器、默认值、URL Hash 配方编解码
+│   │   ├── color/                 # sRGB/P3/Linear/OKLab/Log IDT 数学、单调三次样条、.cube LUT 解析、ICC/EXIF/GainMap 解析与注入
+│   │   ├── engine/                # 无 UI 依赖的 GPU 调色引擎
+│   │   │   ├── RenderBackend.ts   # 抽象渲染接口与能力检测
+│   │   │   ├── webgl2/            # WebGL2 RGBA16F 渲染器、GLSL Shader、FBO 池、ContextLost 恢复
+│   │   │   ├── webgpu/            # (Phase 2) WebGPU 渐进后端
+│   │   │   ├── TiledExporter.ts   # 原分辨率分块导出（带 Halo Overlap 边距、进度与取消）
+│   │   │   ├── HistogramEngine.ts # RGB / 亮度直方图与高光阴影溢出统计
+│   │   │   └── ThumbnailQueue.ts  # AI 多方案推荐缩略图延迟并发渲染队列
+│   │   ├── media/                 # 文件导入嗅探、EXIF 方向规范化、HEIC 渐进解码、AI 轻量分析图与前后对比拼图生成
+│   │   ├── prompt/                # 与引擎 Capability Profile 绑定的多模式 AI Prompt 生成器
+│   │   └── storage/               # IndexedDB 草稿自动恢复、本地项目、预设与编辑历史管理
+│   ├── store/                     # Zustand 状态仓库（原图元数据、调色参数、非破坏几何变换、AI 方案、A/B 对比、Undo/Redo）
+│   ├── ui/
+│   │   ├── components/            # 专业滑杆（双击归零/精确输入）、曲线编辑器、色轮控件、直方图、溢出斑马纹、对比分屏
+│   │   ├── viewport/              # Canvas 交互视口（双指缩放、拖拽、长按原图、A/B 方案互比、轻量裁剪/旋转覆盖层）
+│   │   ├── panels/                # AI 推荐、光线、色彩、HSL、曲线、色轮、细节、LUT、裁剪/旋转面板
+│   │   ├── modals/                # AI Prompt 引导与智能 JSON 导入抽屉、导出面板、项目管理、设置与能力诊断
+│   │   └── layouts/               # Mobile First 底部工作台 + 桌面端专业三栏/双栏响应式布局
+│   ├── App.tsx
+│   └── main.tsx
+├── tests/
+│   ├── unit/                      # CGP 解析/容错、单调曲线、色彩数学、LUT 四面体插值、几何变换、EXIF/ICC 注入
+│   ├── integration/               # 引擎默认恒等性、预览与分块导出色彩一致性、状态 Undo/Redo 与存储恢复
+│   └── e2e/                       # Playwright 真实浏览器端到端（含移动端视口、离线 PWA、无外发原图校验）
+├── deploy/                        # Cloudflare Pages (_headers)、Vercel (vercel.json)、GitHub Pages 配置示例
+├── vite.config.ts
+└── package.json
+```
+
+---
+
+## 4. 统一 AI 调色协议：Color Grading Protocol (CGP v1.0)
+
+### 4.1 协议设计原则
+1. **稀疏增量输出（Sparse Delta Encoding）**：AI 仅输出非默认值字段，未出现字段一律由引擎自动补齐默认值。相比全量输出可减少约 70% Token，显著降低移动端外部 AI 截断与复制难度。
+2. **能力对齐（Capability Lock）**：协议包含 `schema_version: "1.0.0"`、`pipeline_version: "1.0"` 与 `capability_profile`。Prompt 生成器严格只向 AI 暴露当前引擎 100% 实装的参数，**杜绝空转参数**。
+3. **单一真相源与无冗余光线参数**：精简容易引起 AI 叠加冲突的重复项（如避免同时暴露 `Exposure / Brightness / Gamma` 和 `Blacks / Black Point`），采用大模型先验最准确的经典光影模型；白平衡吸管作为 UI 工具，取样灰点后自动换算并回写到 `temperature` 与 `tint`。
+4. **安全容错导入（Two-Stage Parsing）**：严禁执行任意代码（无 `eval`）。先进行纯文本提取（剥离 Markdown 代码块、剔除前后解释文字、修复常见尾逗号与中文引号、常见别名映射），再执行 Zod 严格验证与越界安全 Clamp，并在 UI 中清晰向用户展示「校验通过 / 自动修正字段 / 忽略字段」。
+
+### 4.2 参数体系定义（CGP v1.0）
+
+| 模块 | 参数名 | 单位 / 范围 | 默认值 | 阶段 | 数学/行为说明 |
+| --- | --- | --- | --- | --- | --- |
+| **整体强度** | `master_strength` | `0 .. 100` (%) | `100` | P1 | 最终调色结果与原图在工作空间中的混合强度 |
+| **基础光线 (`light`)** | `exposure_ev` | `-4.0 .. +4.0` (EV) | `0` | P1 | 线性空间乘以 `2^EV` |
+| | `contrast` | `-100 .. +100` | `0` | P1 | 以中灰 `0.18`（或感知 `0.5`）为锚点的平滑 S 型对比度曲线 |
+| | `highlights` | `-100 .. +100` | `0` | P1 | 高亮权重区间压缩/提亮，保护高光细节与色彩不剧烈偏移 |
+| | `shadows` | `-100 .. +100` | `0` | P1 | 暗部权重区间提亮/压暗，防黑位死黑或泛灰 |
+| | `whites` | `-100 .. +100` | `0` | P1 | 白场端点微调 |
+| | `blacks` | `-100 .. +100` | `0` | P1 | 黑场端点微调 |
+| | `brilliance` | `-100 .. +100` | `0` | P1 | 智能动态范围与中暗部清晰提亮/柔和压暗（P1 逐像素近似，P2 升级局部感知） |
+| | `fade` | `0 .. 100` | `0` | P1 | 胶片黑位抬升（哑光黑点压缩） |
+| **色彩 (`color`)** | `temperature` | `-100 .. +100` | `0` | P1 | 相对色温冷暖偏移（线性空间蓝-黄通道色适应平衡） |
+| | `tint` | `-100 .. +100` | `0` | P1 | 相对色调绿-洋红偏移（与色温共同承接白平衡吸管） |
+| | `vibrance` | `-100 .. +100` | `0` | P1 | OKLab 感知空间低饱和度优先增强 + 肤色色相保护权重 |
+| | `saturation` | `-100 .. +100` | `0` | P1 | 全局色度/饱和度缩放 |
+| **HSL 混合器 (`hsl`)** | 8 色带 (`red`, `orange`, `yellow`, `green`, `aqua`, `blue`, `purple`, `magenta`) × (`hue`, `saturation`, `lightness`) | `-100 .. +100` | `0` | P1 | 基于平滑余弦色相权重窗的独立调节，防色带断层与边缘伪影 |
+| **曲线 (`curves`)** | `rgb`, `red`, `green`, `blue` | 控制点 `[[x,y], ...]`，`x,y ∈ [0,1]`，`x` 严格递增 | `[[0,0],[1,1]]` | P1 | Fritsch-Carlson 单调三次样条生成 256/1024 精度浮点 1D LUT，严防过冲色偏 |
+| **专业色轮 (`color_wheels`)** | `shadows`, `midtones`, `highlights`, `global` × `{ hue, saturation, luminance }` + `blending`, `balance` | `hue: 0..360`, `sat: 0..100`, `lum: -100..+100`, `blending: 0..100`, `balance: -100..+100` | `0` / `blending: 50` | P1 | 平滑亮度分区 Lift/Gamma/Gain 色彩平衡模型 |
+| **细节与质感 (`details`)** | `sharpness` | `0 .. 100` | `0` | P1 | 轻量化尺度自适应反锐化掩模（USM） |
+| | `vignette` | `-100 .. +100` | `0` | P1 | 基于归一化画幅坐标的平滑椭圆暗角/亮角 |
+| | `grain` / `grain_size` | `0 .. 100` | `0` / `35` | P1 | 分辨率无关的程序化有机胶片颗粒（预览与原图导出颗粒观感一致） |
+| | `clarity`, `texture`, `dehaze`, `denoise` | `-100..100` / `0..100` | `0` | P2 | 多 Pass 空间卷积 / 局部对比度 / 暗通道去雾 / 保边双边降噪 |
+| **3D LUT (`lut`)** | `id`, `name`, `strength`, `input_space` | `strength: 0..100` | `null` | P1 | 支持解析 `.cube` 文件与内置 LUT，使用四面体插值（Tetrahedral Interpolation） |
+| **非破坏几何 (`transform`)** | `rotate_deg`, `straighten_deg`, `flip_h`, `flip_v`, `crop` | `0/90/180/270`, `-45..+45`, `crop ∈ [0,1]^4` | 恒等无裁剪 | P1 | 轻量非破坏旋转、翻转、拉直与画幅裁剪（本地工程维护，不强制要求 AI 生成） |
+
+### 4.3 AI 方案与分析结构
+- `analysis`：`scene`、`subject`、`lighting`、`exposure_assessment`、`dynamic_range`、`dominant_colors[]`、`skin_tone_present`、`issues[]`、`aesthetic_notes`
+- `recommendations[]`（3–5 套）：`id`、`name`、`recommended`、`tags[]`、`reason`、`description`、`cautions[]`（需要注意的画面细节）、`intensity_default`、`adjustments`
+- **URL Hash 配方分享**：可将单套稀疏 `adjustments` 压缩编码进 `#cgp=...`，纯前端无后端分享调色配方。
+
+---
+
+## 5. 色彩管理与 GPU 渲染管线顺序
+
+为了严格保证 **「默认参数零色差」** 与 **「预览与原分辨率分块导出一致」**，管线执行顺序固定如下：
+
+1. **输入解码与规范化（Input Decode & Metadata）**
+   - 统一读取 EXIF Orientation 并将像素规范化为 Upright 方向（导出时剥离旧 Orientation 避免二次旋转）。
+   - 解析文件头 ICC Profile、色深与 iPhone HDR Gain Map 标记：在 UI 顶部显示真实色彩状态徽章（如 `sRGB`、`Display P3`、`HDR 增益图（当前 SDR 管线，原图保留）`），绝不静默丢弃信息。
+   - 若为相机 Log 素材（Phase 3），执行精确的 Input Device Transform（IDT）。
+2. **线性工作空间（Linear Float16）**
+   - `Input EOTF -> Linear RGB`
+   - 曝光（`exposure_ev`）→ 白平衡色温/色调（CAT / Gain 平衡）→ 高光 / 阴影 / 白场 / 黑场 / 鲜明度分区色调映射。
+3. **感知与创意调色（Perceptual / Working Space）**
+   - 中灰锚点 Contrast → Fade 黑位抬升
+   - OKLab 感知空间 Vibrance（肤色保护）与 Saturation
+   - 8 色平滑余弦窗 HSL 色彩混合器
+   - 4 组 Color Wheels（Shadows / Midtones / Highlights / Global）
+   - 1D 浮点查表曲线（RGB 主曲线 → R/G/B 通道曲线，Fritsch-Carlson 单调三次样条）
+   - 3D LUT（明确域 `[0,1]` 映射 + 四面体插值 + LUT 强度混合）
+4. **细节、质感与整体强度**
+   - 锐化（P1 轻量 USM；P2 多 Pass Clarity / Texture / Dehaze / Denoise）
+   - 归一化画幅坐标暗角（Vignette）与尺度无关胶片颗粒（Grain）
+   - 应用 `master_strength`（0–100%）与原图混合
+5. **非破坏几何变换与输出编码（Transform & Output）**
+   - 应用轻量旋转（90°）、水平/垂直翻转、自由拉直（±45° 自动内接防黑边）与裁剪框映射。
+   - Soft Gamut Clipping 色域保护 → 目标输出 OETF（sRGB / Display P3）。
+   - **代理预览 vs 分块导出**：
+     - 实时交互使用动态代理分辨率纹理（如长边上限 1600–2048px，拖动滑杆时可平滑降载保障 60fps）。
+     - 原始分辨率导出使用 `TiledExporter` 按 `1024×1024`（或按 GPU `MAX_TEXTURE_SIZE` 与可用内存自适应）分块渲染，空间滤镜自动注入 **Halo Overlap 重叠边距** 消除接缝，支持实时进度条、取消操作与显存即时释放。
+     - 编码导出 JPEG/PNG/WebP 后，通过纯前端二进制写入器按用户勾选**注入 Display P3/sRGB ICC Profile、保留 EXIF 或剥离 GPS 隐私信息**。
+
+---
+
+## 6. 移动端与桌面端 UI/UX 设计要点
+
+### 6.1 移动端（iPhone Safari 优先）
+- **顶部工具栏**（适配 `env(safe-area-inset-top)`）：返回/项目、导入、色彩信息徽章、撤销、重做、导出。
+- **中部视口（占屏幕主体面积）**：
+  - 双指捏合缩放、单指拖动（`touch-action: none` 并阻止 Safari 默认 `gesturestart` 误缩放）。
+  - 长按查看原图、滑动分屏对比（支持「原图 vs 当前」与 **「AI 方案 A vs 方案 B 互比」**）。
+  - 可切换迷你直方图浮层与 **高光过曝（红）/ 暗部死黑（蓝）溢出斑马纹**。
+  - 进入裁剪/旋转模式时显示三分线网格、拉直刻度尺与常用画幅快捷切换（自由 / 原比例 / 1:1 / 4:5 / 3:4 / 16:9 / 9:16）。
+- **底部工作台**（适配 `env(safe-area-inset-bottom)`）：
+  - 主导航 Tab：`AI 推荐` | `光线` | `色彩` | `HSL` | `曲线` | `色轮` | `细节` | `LUT` | `裁剪`。
+  - `AI 推荐` 采用同一张原图真实渲染的横向滑动缩略图条（延迟队列渲染），支持查看 AI 诊断报告、注意事项 `cautions`、风格整体强度 0–100% 滑杆，以及 4 种 AI 工作流入口（智能推荐 / 指定风格 / 参考图 / 二次微调）。
+  - 滑杆体验：大触控热区、双击归零、点击数值精确输入、拖动时半透明弱化非必要面板、仅在 `pointerup` 提交 Undo 快照。
+
+### 6.2 桌面端响应式工作台
+- 充分利用宽屏空间：左侧「AI 诊断 & 推荐方案/预设/项目列表」，中部大画幅预览与快捷工具条（对比模式、斑马纹、缩放、裁剪），右侧「实时直方图 + 专业分栏调色参数面板」，支持常用快捷键（`Ctrl/Cmd+Z` 撤销、`\` 对比原图、方向键微调）。
+
+---
+
+## 7. 分阶段实施路线与里程碑
+
+### Phase 1：完整核心照片调色平台（可部署、可日常使用的完整版）
+1. **M1.1 基础设施与部署配置**：Vite + React + TS + Tailwind + PWA 初始化，静态部署配置（Cloudflare Pages / Vercel / GitHub Pages），Vitest + Playwright 测试基建。
+2. **M1.2 CGP v1.0 协议与 Prompt 引擎**：完整类型与 Zod Schema、两阶段宽容清洗与容错解析器、稀疏增量合并、URL Hash 配方编解码、4 类 AI Prompt（智能推荐 / 指定风格 / 参考图 / 二次优化）严格对齐引擎能力。
+3. **M1.3 WebGL 2.0 专业 GPU 调色引擎**：`RenderBackend` 抽象、RGBA16F 浮点管线、基础光线、色彩（OKLab Vibrance + 肤色保护）、8 色 HSL、单调三次样条 RGB/单通道曲线、4 组色轮、`.cube` 3D LUT（含原创内置 LUT 与四面体插值）、轻量锐化/暗角/颗粒/褪色、Master Strength、`webglcontextlost` 恢复。
+4. **M1.4 媒体解码、色彩信息与防丢持久化**：JPEG/PNG/WebP 原生解码、EXIF 方向规范化、Safari 原生 + `libheif` WASM 按需渐进 HEIC 解码、ICC/EXIF/Gain Map 解析徽章、内置样片与示例方案、IndexedDB 自动草稿保存与杀后台无缝恢复。
+5. **M1.5 轻量非破坏裁剪 / 旋转 / 拉直**：90° 旋转、水平/垂直翻转、±45° 自由拉直、常见画幅比例裁剪，完整打通实时视口、前后对比、AI 缩略图与原分辨率导出。
+6. **M1.6 专业辅助工具与交互视口**：RGB/亮度直方图、溢出斑马纹、双指缩放/拖拽、长按原图、滑动对比、AI 方案 A/B 互比、延迟缩略图渲染队列、Undo/Redo 历史与本地预设/项目保存。
+7. **M1.7 AI 外部闭环辅助工具**：一键复制 Prompt、一键导出/分享轻量化 AI 分析图（1280px JPEG）、一键导出「前后对比拼图 + 当前精简 JSON + 迭代微调 Prompt」、一键粘贴解析剪贴板 JSON。
+8. **M1.8 原分辨率分块导出与隐私导出**：`TiledExporter`（带 Overlap 边距、进度与取消）、JPEG/PNG/WebP 导出与质量/尺寸控制、保留 ICC Profile、可选保留 EXIF 或剥离 GPS、移动端优先 `navigator.share` 入相册 + 下载降级。
+9. **M1.9 移动端 & 桌面端深色工作台 UI**：完成所有面板、响应式布局、iPhone 安全区适配、无障碍与触控打磨。
+10. **M1.10 全面测试与完整交付文档**：单元测试 + 集成测试 + Playwright 像素回归/端到端测试、编写 README、`cgp-v1-spec.md`、`color-pipeline.md`、`compatibility.md`。
+
+### Phase 2：进阶专业照片调色
+- LibRaw WASM 真实 RAW / DNG / Apple ProRAW / ARW / CR2 / CR3 / NEF / RAF / RW2 解码管线。
+- 多 Pass 空间卷积滤镜（Clarity 清晰度、Texture 纹理、Dehaze 去雾、Bilateral Denoise 降噪），全面启用 Tile Halo Padding 分块导出。
+- WebGPU 渐进增强后端（与 WebGL2 自动像素一致性校验）。
+- 批量导入多张照片并一键应用同一 CGP 调色方案及批量导出。
+- 高级色彩管理（Adobe RGB 软打样、广色域显示与高位深输出深化）。
+
+### Phase 3：本地视频调色引擎
+- MP4 / MOV（H.264 / HEVC）导入、设备编解码与内存能力检测、移动端安全分辨率/时长引导。
+- 视频帧直连 GPU 实时调色预览、时间轴与播放控制。
+- 视频关键帧自动抽取与 Contact Sheet 拼接 + 对应 AI 视频调色 Prompt。
+- 相机 Log 色彩转换 IDT（Apple Log / Sony S-Log3 / Canon C-Log3 / DJI D-Log M）。
+- 基于 WebCodecs + 纯 JS 封装器的逐帧重编码与原音轨无损保留（单线程 FFmpeg.wasm 作为降级路径）。
+
+### Phase 4：可选 BYOK AI 自动化
+- 支持用户自带 API Key（Gemini / ChatGPT / Claude），本地加密/可选仅会话保存。
+- 明确告知每次请求发送的压缩分析图与文本内容，绝不上传原图。
+- 一键获取推荐方案、参考图自动匹配、对话式连续微调与异常参数自动校验修正。
+
+---
+
+## 8. 自动化验收与质量门槛（Definition of Done）
+
+1. **恒等性红线**：所有参数为默认值时，输入经 GPU 渲染与导出后的像素值与原图误差为 `0`（或浮点舍入 ≤ 1/255）。
+2. **预览与导出一致性**：代理预览与原分辨率分块导出在同采样尺寸下色彩与暗角/颗粒观感一致，分块接缝零伪影。
+3. **协议安全与容错**：空文本、截断 JSON、Markdown 包裹、未知字段、非法类型、越界数值、恶意脚本字符串均安全拦截或清洗降级，绝不白屏崩溃或执行代码。
+4. **隐私红线**：自动化 E2E 测试校验导入图片、编辑、导出全流程**零业务网络上传请求**。
+5. **离线与构建验收**：`tsc --noEmit`、`npm run build`、Vitest 全量测试、Playwright 浏览器测试（含离线 PWA 模式与移动端视口检查）全部通过。
+6. **诚实标注限制**：真机 iPhone Safari / Android Chrome 实机内存压力与触控体验需结合真机访问预览地址完成最终验收；所有浏览器/格式降级策略在 `docs/compatibility.md` 中清晰写明。
