@@ -20,7 +20,7 @@ import {
 } from '../../core/prompt/promptEngine';
 import { CGP_CAPABILITY_PROFILE, CGP_PIPELINE_VERSION, CGP_SCHEMA_VERSION } from '../../core/cgp/types';
 import { toSparseAdjustments } from '../../core/cgp/defaults';
-import { SAMPLE_CGP_DOCUMENTS } from '../../core/cgp/presets';
+import { EXAMPLE_CGP_DOCUMENT } from '../../core/cgp/presets';
 import {
   generateAiAnalysisProxy,
   generateBeforeAfterCollage,
@@ -383,7 +383,7 @@ export const AiWorkflowModal: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => {
-                    setJsonInput(JSON.stringify(SAMPLE_CGP_DOCUMENTS.seaside_golden_hour, null, 2));
+                    setJsonInput(JSON.stringify(EXAMPLE_CGP_DOCUMENT, null, 2));
                     setImportError(null);
                   }}
                   className="ml-auto rounded-lg px-2.5 py-1.5 text-[11px] text-zinc-400 hover:bg-white/5 hover:text-zinc-200"

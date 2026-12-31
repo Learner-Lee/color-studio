@@ -11,15 +11,17 @@ import {
   SplitSquareHorizontal,
 } from 'lucide-react';
 import { encodeRecipeToHash } from '../../core/cgp/shareCodec';
-import { BUILT_IN_STYLE_PACKS } from '../../core/cgp/presets';
+import { BUILT_IN_STYLE_PRESETS } from '../../core/cgp/presets';
 import { useStudioStore } from '../../store/useStudioStore';
 import { StudioSlider } from '../components/StudioSlider';
 
 export const AiPanel: React.FC = () => {
   const [showAnalysis, setShowAnalysis] = useState(false);
 
+  const media = useStudioStore((s) => s.media);
   const cgpDocument = useStudioStore((s) => s.cgpDocument);
   const activeRecommendationId = useStudioStore((s) => s.activeRecommendationId);
+  const activeBuiltInPresetId = useStudioStore((s) => s.activeBuiltInPresetId);
   const compareRecommendationId = useStudioStore((s) => s.compareRecommendationId);
   const compareMode = useStudioStore((s) => s.compareMode);
   const recommendationThumbs = useStudioStore((s) => s.recommendationThumbs);
@@ -27,6 +29,7 @@ export const AiPanel: React.FC = () => {
   const parseWarnings = useStudioStore((s) => s.parseWarnings);
 
   const selectRecommendation = useStudioStore((s) => s.selectRecommendation);
+  const applyBuiltInStylePreset = useStudioStore((s) => s.applyBuiltInStylePreset);
   const setCompareRecommendation = useStudioStore((s) => s.setCompareRecommendation);
   const setCompareMode = useStudioStore((s) => s.setCompareMode);
   const setMasterStrength = useStudioStore((s) => s.setMasterStrength);
@@ -35,13 +38,16 @@ export const AiPanel: React.FC = () => {
   const setActiveModal = useStudioStore((s) => s.setActiveModal);
   const resetAllAdjustments = useStudioStore((s) => s.resetAllAdjustments);
   const saveCurrentAsPreset = useStudioStore((s) => s.saveCurrentAsPreset);
-  const applyStylePack = useStudioStore((s) => s.applyStylePack);
   const pushToast = useStudioStore((s) => s.pushToast);
 
-  const activeRec = cgpDocument?.recommendations.find((r) => r.id === activeRecommendationId) ?? null;
+  const activeRec =
+    cgpDocument?.recommendations.find((r) => r.id === activeRecommendationId) ?? null;
+  const activePreset =
+    BUILT_IN_STYLE_PRESETS.find((p) => p.id === activeBuiltInPresetId) ?? null;
 
   const handleCopyShareLink = async () => {
-    const hash = encodeRecipeToHash(adjustments, activeRec?.name || 'AI 调色配方');
+    const label = activeRec?.name || activePreset?.name || 'AI 调色配方';
+    const hash = encodeRecipeToHash(adjustments, label);
     const url = `${window.location.origin}${window.location.pathname}${hash}`;
     try {
       await navigator.clipboard.writeText(url);
@@ -78,7 +84,7 @@ export const AiPanel: React.FC = () => {
         <button
           type="button"
           onClick={() => {
-            const name = activeRec?.name ? `${activeRec.name} (定制)` : '我的调色预设';
+            const name = activeRec?.name || activePreset?.name || '我的调色预设';
             void saveCurrentAsPreset(name);
           }}
           title="存为本地预设"
@@ -88,12 +94,12 @@ export const AiPanel: React.FC = () => {
         </button>
       </div>
 
-      {/* Horizontal Real-Rendered Recommendation Thumbnails */}
-      {cgpDocument && cgpDocument.recommendations.length > 0 ? (
+      {/* External AI Recommendations (when imported from Gemini / ChatGPT / Claude) */}
+      {cgpDocument && cgpDocument.recommendations.length > 0 && (
         <div className="space-y-2.5">
           <div className="flex items-center justify-between text-[11px]">
-            <span className="font-medium text-zinc-400">
-              AI 推荐方案（基于当前原图实时 GPU 渲染）
+            <span className="font-medium text-amber-300">
+              AI 定制方案（基于当前原图实时 GPU 渲染）
             </span>
             <button
               type="button"
@@ -140,8 +146,12 @@ export const AiPanel: React.FC = () => {
                           draggable={false}
                         />
                       ) : (
-                        <div className="flex h-full w-full items-center justify-center">
-                          <div className="h-4 w-4 animate-spin rounded-full border-2 border-zinc-600 border-t-amber-400" />
+                        <div className="flex h-full w-full items-center justify-center text-[10px] text-zinc-500">
+                          {media ? (
+                            <div className="h-4 w-4 animate-spin rounded-full border-2 border-zinc-600 border-t-amber-400" />
+                          ) : (
+                            '待导入照片'
+                          )}
                         </div>
                       )}
 
@@ -170,7 +180,6 @@ export const AiPanel: React.FC = () => {
                     </div>
                   </button>
 
-                  {/* A/B compare pin button for non-active looks */}
                   {!isActive && cgpDocument.recommendations.length > 1 && (
                     <button
                       type="button"
@@ -197,30 +206,10 @@ export const AiPanel: React.FC = () => {
             })}
           </div>
 
-          {/* Master Style Strength 0-100% */}
-          <StudioSlider
-            label="风格整体强度"
-            value={adjustments.master_strength}
-            min={0}
-            max={100}
-            step={1}
-            defaultValue={100}
-            unit="%"
-            onChange={setMasterStrength}
-            onCommit={() => commitHistory('调整风格强度')}
-            onInteractChange={setIsInteracting}
-            testId="slider-master-strength"
-          />
-
-          {/* Active Recommendation Details & AI Analysis */}
           {activeRec && (
             <div className="rounded-xl border border-white/10 bg-white/[0.03] p-2.5 text-xs">
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <span className="font-semibold text-amber-300">{activeRec.name}</span>
-                  <p className="mt-0.5 leading-relaxed text-zinc-300">{activeRec.reason}</p>
-                </div>
-              </div>
+              <span className="font-semibold text-amber-300">{activeRec.name}</span>
+              <p className="mt-0.5 leading-relaxed text-zinc-300">{activeRec.reason}</p>
               {activeRec.cautions.length > 0 && (
                 <div className="mt-2 rounded-lg bg-amber-500/10 px-2 py-1.5 text-[11px] text-amber-200/90">
                   <span className="font-semibold">细节提示：</span>
@@ -230,7 +219,6 @@ export const AiPanel: React.FC = () => {
             </div>
           )}
 
-          {/* Collapsible Aesthetic Analysis Card */}
           <div className="rounded-xl border border-white/10 bg-white/[0.02]">
             <button
               type="button"
@@ -260,14 +248,22 @@ export const AiPanel: React.FC = () => {
             )}
           </div>
         </div>
-      ) : (
-        <div className="rounded-xl border border-dashed border-white/15 bg-white/[0.02] p-3 text-center">
-          <p className="text-xs font-medium text-zinc-200">尚未导入外部 AI 调色方案</p>
-          <p className="mt-1 text-[11px] leading-relaxed text-zinc-400">
-            点击上方按钮复制标准 Prompt 并在 Gemini / ChatGPT / Claude 中分析照片，再粘贴返回的 JSON，即可在此对比 3–5 套真实渲染方案。
-          </p>
-        </div>
       )}
+
+      {/* Master Style Strength 0-100% */}
+      <StudioSlider
+        label="风格整体强度"
+        value={adjustments.master_strength}
+        min={0}
+        max={100}
+        step={1}
+        defaultValue={100}
+        unit="%"
+        onChange={setMasterStrength}
+        onCommit={() => commitHistory('调整风格强度')}
+        onInteractChange={setIsInteracting}
+        testId="slider-master-strength"
+      />
 
       {/* Parse warnings notice if any */}
       {parseWarnings.length > 0 && (
@@ -284,41 +280,80 @@ export const AiPanel: React.FC = () => {
         </div>
       )}
 
-      {/* Built-in Style Packs: strictly applies grading looks onto the user's current photo without replacing it */}
-      <div className="border-t border-white/10 pt-2.5">
-        <div className="mb-1.5 flex items-center justify-between">
-          <p className="text-[11px] font-medium text-zinc-400">
-            内置参考风格组（应用于当前照片）
-          </p>
+      {/* Built-in Pure-Parameter Style Presets (zero built-in images, directly applies params to imported photo) */}
+      <div className="space-y-2 border-t border-white/10 pt-2.5">
+        <div className="flex items-center justify-between text-[11px]">
+          <span className="font-medium text-zinc-400">
+            内置风格参数预设（点击直接应用至当前照片）
+          </span>
           <button
             type="button"
-            onClick={() => setActiveModal('projects')}
-            className="text-[10px] text-zinc-500 hover:text-zinc-300"
+            onClick={resetAllAdjustments}
+            className="flex items-center gap-1 text-zinc-400 hover:text-white"
           >
-            更换测试原图 →
+            <RotateCcw className="h-3 w-3" />
+            重置
           </button>
         </div>
-        <div className="grid grid-cols-3 gap-1.5">
-          {BUILT_IN_STYLE_PACKS.map((pack) => {
-            const isPackActive = cgpDocument === pack.cgpDocument;
+
+        <div className="studio-scroll-none flex gap-2 overflow-x-auto pb-1">
+          {BUILT_IN_STYLE_PRESETS.map((preset) => {
+            const isActive = activeBuiltInPresetId === preset.id;
+            const thumb = recommendationThumbs[`preset:${preset.id}`];
+
             return (
               <button
-                key={pack.id}
+                key={preset.id}
                 type="button"
-                onClick={() => void applyStylePack(pack.id)}
-                className={`rounded-lg border px-2 py-1.5 text-left transition-colors ${
-                  isPackActive
-                    ? 'border-amber-400/60 bg-amber-500/10 text-amber-200'
-                    : 'border-white/10 bg-white/[0.03] text-zinc-300 hover:bg-white/[0.07]'
+                onClick={() => void applyBuiltInStylePreset(preset.id)}
+                className={`w-24 shrink-0 overflow-hidden rounded-xl border text-left transition-all ${
+                  isActive
+                    ? 'border-amber-400 bg-amber-500/10 ring-1 ring-amber-400/50'
+                    : 'border-white/10 bg-white/[0.03] hover:border-white/25'
                 }`}
-                data-testid={`style-pack-btn-${pack.id}`}
+                data-testid={`style-preset-${preset.id}`}
               >
-                <div className="truncate text-[11px] font-medium">{pack.name}</div>
-                <div className="truncate text-[9px] text-zinc-500">{pack.subtitle}</div>
+                {media && (
+                  <div className="relative aspect-[4/3] w-full overflow-hidden bg-zinc-950">
+                    {thumb ? (
+                      <img
+                        src={thumb}
+                        alt={preset.name}
+                        className="h-full w-full object-cover"
+                        draggable={false}
+                      />
+                    ) : (
+                      <div className="flex h-full w-full items-center justify-center">
+                        <div className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-zinc-700 border-t-amber-400" />
+                      </div>
+                    )}
+                    {isActive && (
+                      <span className="absolute top-1 right-1 flex h-4 w-4 items-center justify-center rounded-full bg-amber-400 text-black">
+                        <Check className="h-2.5 w-2.5 stroke-[3]" />
+                      </span>
+                    )}
+                  </div>
+                )}
+                <div className="p-1.5">
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="truncate text-[11px] font-semibold text-zinc-100">
+                      {preset.name}
+                    </span>
+                    {!media && isActive && <Check className="h-3 w-3 shrink-0 text-amber-400" />}
+                  </div>
+                  <div className="truncate text-[9px] text-zinc-500">{preset.tag}</div>
+                </div>
               </button>
             );
           })}
         </div>
+
+        {activePreset && (
+          <p className="rounded-lg bg-white/[0.03] px-2.5 py-1.5 text-[11px] text-zinc-400">
+            <span className="font-medium text-amber-300">{activePreset.name}：</span>
+            {activePreset.description}
+          </p>
+        )}
       </div>
     </div>
   );

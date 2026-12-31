@@ -7,11 +7,11 @@ import {
 } from '@/core/cgp/defaults';
 import { parseCgpText } from '@/core/cgp/parser';
 import { decodeRecipeFromHash, encodeRecipeToHash } from '@/core/cgp/shareCodec';
-import { SAMPLE_CGP_DOCUMENTS } from '@/core/cgp/presets';
+import { EXAMPLE_CGP_DOCUMENT } from '@/core/cgp/presets';
 
 describe('CGP v1.0 Protocol & Fault-Tolerant Parser', () => {
   it('parses a full CGP v1.0 document cleanly with zero warnings', () => {
-    const json = JSON.stringify(SAMPLE_CGP_DOCUMENTS.seaside_golden_hour);
+    const json = JSON.stringify(EXAMPLE_CGP_DOCUMENT);
     const res = parseCgpText(json);
     expect(res.ok).toBe(true);
     if (!res.ok) return;

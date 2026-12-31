@@ -2,13 +2,16 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Activity,
   Eye,
+  ImagePlus,
   Pipette,
   RotateCcw,
+  ShieldCheck,
   SplitSquareHorizontal,
   ZoomIn,
   AlertTriangle,
   Sparkles,
 } from 'lucide-react';
+import { BUILT_IN_STYLE_PRESETS } from '../../core/cgp/presets';
 import {
   aspectRatioToNumber,
   computeTransformedDimensions,
@@ -22,11 +25,15 @@ import { HistogramView } from '../components/HistogramView';
 
 interface GradingViewportProps {
   onCaptureThumbnailReady?: (captureFn: () => string) => void;
+  onRequestImport?: () => void;
 }
 
 type CropHandle = 'move' | 'nw' | 'ne' | 'sw' | 'se' | 'n' | 's' | 'w' | 'e';
 
-export const GradingViewport: React.FC<GradingViewportProps> = ({ onCaptureThumbnailReady }) => {
+export const GradingViewport: React.FC<GradingViewportProps> = ({
+  onCaptureThumbnailReady,
+  onRequestImport,
+}) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const backendRef = useRef<WebGL2Backend | null>(null);
@@ -245,22 +252,32 @@ export const GradingViewport: React.FC<GradingViewportProps> = ({ onCaptureThumb
     setHistogram,
   ]);
 
-  // Lazily render AI recommendation thumbnails using the user's ACTUAL loaded image
+  // Lazily render AI recommendation + built-in style preset thumbnails using the user's ACTUAL loaded photo
   useEffect(() => {
     const queue = thumbQueueRef.current;
-    if (!queue || !media || !cgpDocument || cgpDocument.recommendations.length === 0) return;
+    if (!queue || !media) return;
+
+    const jobs: Array<{ id: string; adjustments: typeof adjustments }> = [];
+    if (cgpDocument && cgpDocument.recommendations.length > 0) {
+      for (const rec of cgpDocument.recommendations) {
+        jobs.push({ id: rec.id, adjustments: rec.adjustments });
+      }
+    }
+    for (const preset of BUILT_IN_STYLE_PRESETS) {
+      jobs.push({ id: `preset:${preset.id}`, adjustments: preset.adjustments });
+    }
+    if (jobs.length === 0) return;
 
     let cancelled = false;
     const run = async () => {
-      // Ensure any referenced built-in LUTs are loaded before rendering thumbs
-      for (const rec of cgpDocument.recommendations) {
-        if (rec.adjustments.lut) {
-          await lutRegistry.ensureLoaded(rec.adjustments.lut.id);
+      for (const job of jobs) {
+        if (job.adjustments.lut) {
+          await lutRegistry.ensureLoaded(job.adjustments.lut.id);
         }
       }
       if (cancelled) return;
       await queue.renderRecommendations(
-        cgpDocument.recommendations,
+        jobs,
         transform,
         media.proxyWidth,
         media.proxyHeight,
@@ -268,7 +285,7 @@ export const GradingViewport: React.FC<GradingViewportProps> = ({ onCaptureThumb
         (id, dataUrl) => {
           if (!cancelled) setRecommendationThumb(id, dataUrl);
         },
-        168,
+        160,
       );
     };
     void run();
@@ -506,9 +523,45 @@ export const GradingViewport: React.FC<GradingViewportProps> = ({ onCaptureThumb
         }}
       />
 
-      {/* Transformed Canvas Wrapper */}
+      {/* Empty State before user imports a photo (no built-in fake sample photos) */}
+      {!media && !isLoadingMedia && (
+        <div
+          onPointerDown={(e) => e.stopPropagation()}
+          className="z-10 mx-4 flex max-w-sm flex-col items-center rounded-2xl border border-white/10 bg-[#12141a]/90 px-6 py-8 text-center shadow-2xl backdrop-blur-md"
+          data-testid="empty-import-state"
+        >
+          <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-amber-500/20 to-orange-500/10 ring-1 ring-amber-400/30">
+            <ImagePlus className="h-7 w-7 text-amber-400" />
+          </div>
+          <h2 className="text-base font-semibold text-white">导入照片开始调色</h2>
+          <p className="mt-1.5 text-xs leading-relaxed text-zinc-400">
+            选择或拖入你的原始照片，即可使用内置风格参数或外部 AI 调色方案实时 GPU 渲染。
+          </p>
+          <button
+            type="button"
+            onClick={onRequestImport}
+            className="mt-5 flex items-center gap-2 rounded-xl bg-amber-500 px-5 py-2.5 text-xs font-semibold text-black shadow-lg shadow-amber-500/20 hover:bg-amber-400 active:scale-[0.98]"
+            data-testid="btn-empty-import"
+          >
+            <ImagePlus className="h-4 w-4" />
+            <span>选择本地照片</span>
+          </button>
+          <div className="mt-4 flex flex-wrap items-center justify-center gap-1.5 text-[10px] text-zinc-500">
+            <span className="rounded-md bg-white/5 px-2 py-0.5 font-mono">JPEG</span>
+            <span className="rounded-md bg-white/5 px-2 py-0.5 font-mono">PNG</span>
+            <span className="rounded-md bg-white/5 px-2 py-0.5 font-mono">WebP</span>
+            <span className="rounded-md bg-white/5 px-2 py-0.5 font-mono">HEIC</span>
+          </div>
+          <div className="mt-3 flex items-center gap-1 text-[11px] text-emerald-400/90">
+            <ShieldCheck className="h-3.5 w-3.5" />
+            <span>纯本地 GPU 运算 · 原图永不上传服务器</span>
+          </div>
+        </div>
+      )}
+
+      {/* Transformed Canvas Wrapper (always mounted so WebGL2 initializes cleanly) */}
       <div
-        className="relative shadow-2xl shadow-black/80 ring-1 ring-white/10"
+        className={`relative shadow-2xl shadow-black/80 ring-1 ring-white/10 ${media ? '' : 'hidden'}`}
         style={{
           width: displayBox.width,
           height: displayBox.height,

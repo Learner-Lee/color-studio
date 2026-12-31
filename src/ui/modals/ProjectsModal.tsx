@@ -3,12 +3,10 @@ import {
   Bookmark,
   FolderOpen,
   History,
-  Image as ImageIcon,
   Save,
   Trash2,
   X,
 } from 'lucide-react';
-import { BUILT_IN_SAMPLES } from '../../core/cgp/presets';
 import { estimateStorageUsage } from '../../core/storage/studioDb';
 import { useStudioStore } from '../../store/useStudioStore';
 
@@ -17,7 +15,7 @@ interface ProjectsModalProps {
 }
 
 export const ProjectsModal: React.FC<ProjectsModalProps> = ({ captureThumbnail }) => {
-  const [tab, setTab] = useState<'projects' | 'presets' | 'history' | 'samples'>('projects');
+  const [tab, setTab] = useState<'projects' | 'presets' | 'history'>('projects');
   const [newName, setNewName] = useState('');
   const [storageText, setStorageText] = useState<string>('');
 
@@ -35,7 +33,6 @@ export const ProjectsModal: React.FC<ProjectsModalProps> = ({ captureThumbnail }
   const applyLocalPreset = useStudioStore((s) => s.applyLocalPreset);
   const removeLocalPreset = useStudioStore((s) => s.removeLocalPreset);
   const jumpToHistory = useStudioStore((s) => s.jumpToHistory);
-  const loadBuiltInSample = useStudioStore((s) => s.loadBuiltInSample);
   const wipeAllLocalData = useStudioStore((s) => s.wipeAllLocalData);
 
   useEffect(() => {
@@ -72,13 +69,12 @@ export const ProjectsModal: React.FC<ProjectsModalProps> = ({ captureThumbnail }
           </button>
         </div>
 
-        <div className="grid grid-cols-4 gap-1 border-b border-white/10 bg-black/20 p-2">
+        <div className="grid grid-cols-3 gap-1 border-b border-white/10 bg-black/20 p-2">
           {(
             [
               ['projects', '项目', FolderOpen],
               ['presets', '预设', Bookmark],
               ['history', '历史', History],
-              ['samples', '样片', ImageIcon],
             ] as const
           ).map(([id, label, Icon]) => (
             <button
@@ -244,33 +240,6 @@ export const ProjectsModal: React.FC<ProjectsModalProps> = ({ captureThumbnail }
                   </span>
                 </button>
               ))}
-            </div>
-          )}
-
-          {tab === 'samples' && (
-            <div className="space-y-2.5">
-              <p className="rounded-lg bg-amber-500/10 px-2.5 py-2 text-[11px] text-amber-200/90">
-                此处用于切换内置测试原图（点击会替换当前画布照片，原文件不受影响）。如需仅套用风格保留当前照片，请使用「AI 推荐」面板中的内置参考风格组。
-              </p>
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                {BUILT_IN_SAMPLES.map((s) => (
-                  <button
-                    key={s.id}
-                    type="button"
-                    onClick={() => {
-                      void loadBuiltInSample(s.id, true);
-                      setActiveModal('none');
-                    }}
-                    className="overflow-hidden rounded-xl border border-white/10 bg-white/[0.03] text-left hover:border-amber-400/60"
-                  >
-                    <img src={s.url} alt={s.name} className="aspect-[3/2] w-full object-cover" />
-                    <div className="p-2">
-                      <div className="text-xs font-semibold text-white">{s.name}</div>
-                      <div className="text-[10px] text-zinc-400">{s.subtitle}</div>
-                    </div>
-                  </button>
-                ))}
-              </div>
             </div>
           )}
 

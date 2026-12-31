@@ -11,7 +11,7 @@ import {
   saveProject,
 } from '@/core/storage/studioDb';
 import { createDefaultAdjustments, createDefaultTransform } from '@/core/cgp/defaults';
-import { SAMPLE_CGP_DOCUMENTS } from '@/core/cgp/presets';
+import { EXAMPLE_CGP_DOCUMENT } from '@/core/cgp/presets';
 import { useStudioStore } from '@/store/useStudioStore';
 
 describe('IndexedDB Persistence & Zustand Studio Store Integration', () => {
@@ -47,11 +47,10 @@ describe('IndexedDB Persistence & Zustand Studio Store Integration', () => {
 
     await saveActiveDraft({
       fileName: 'iphone_beach.jpg',
-      sampleId: null,
       blob: new Blob([new Uint8Array([1, 2, 3, 4])], { type: 'image/jpeg' }),
       adjustments: adj,
       transform: tr,
-      cgpDocument: SAMPLE_CGP_DOCUMENTS.seaside_golden_hour,
+      cgpDocument: EXAMPLE_CGP_DOCUMENT,
       activeRecommendationId: 'coastal_film',
     });
 
@@ -77,6 +76,7 @@ describe('IndexedDB Persistence & Zustand Studio Store Integration', () => {
       id: 'proj1',
       name: '夏日海滩',
       fileName: 'beach.jpg',
+      blob: new Blob([new Uint8Array([1, 2, 3, 4])], { type: 'image/jpeg' }),
       thumbnailDataUrl: 'data:image/jpeg;base64,AA==',
       adjustments: adj,
       transform: tr,
@@ -93,7 +93,7 @@ describe('IndexedDB Persistence & Zustand Studio Store Integration', () => {
   it('supports CGP import, recommendation switching, undo/redo history, and non-destructive transform', async () => {
     const store = useStudioStore.getState();
 
-    const importRes = store.importCgpText(JSON.stringify(SAMPLE_CGP_DOCUMENTS.seaside_golden_hour));
+    const importRes = store.importCgpText(JSON.stringify(EXAMPLE_CGP_DOCUMENT));
     expect(importRes.ok).toBe(true);
     expect(useStudioStore.getState().activeRecommendationId).toBe('coastal_film');
     expect(useStudioStore.getState().adjustments.light.highlights).toBe(-26);
@@ -128,15 +128,14 @@ describe('IndexedDB Persistence & Zustand Studio Store Integration', () => {
     await useStudioStore.getState().applyLocalPreset(useStudioStore.getState().localPresets[0]);
     expect(useStudioStore.getState().adjustments.light.exposure_ev).toBe(0.75);
 
-    // Built-in style pack strictly applies grading looks without touching current user photo (media / sampleId / transform)
+    // Built-in style preset strictly applies pure grading params without touching user photo
     const fakeUserMedia = { originalWidth: 4032, originalHeight: 3024 } as never;
-    useStudioStore.setState({ media: fakeUserMedia, sampleId: null });
+    useStudioStore.setState({ media: fakeUserMedia });
     useStudioStore.getState().rotate90('cw');
-    await useStudioStore.getState().applyStylePack('urban_neon_night');
+    await useStudioStore.getState().applyBuiltInStylePreset('hk_neon_retro');
     expect(useStudioStore.getState().media).toBe(fakeUserMedia);
-    expect(useStudioStore.getState().sampleId).toBeNull();
     expect(useStudioStore.getState().transform.rotate_deg).toBe(90);
-    expect(useStudioStore.getState().activeRecommendationId).toBe('hk_neon_retro');
+    expect(useStudioStore.getState().activeBuiltInPresetId).toBe('hk_neon_retro');
     expect(useStudioStore.getState().adjustments.details.grain).toBe(22);
   });
 });

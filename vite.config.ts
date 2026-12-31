@@ -27,7 +27,6 @@ export default defineConfig({
         'icons/icon.svg',
         'icons/apple-touch-icon.png',
         'luts/*.cube',
-        'samples/*.jpg',
       ],
       manifest: {
         id: pwaScope,

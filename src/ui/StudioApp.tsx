@@ -308,7 +308,10 @@ export const StudioApp: React.FC = () => {
 
         {/* Center Hero Canvas Viewport */}
         <section className="relative flex min-h-0 flex-1 flex-col">
-          <GradingViewport onCaptureThumbnailReady={handleCaptureReady} />
+          <GradingViewport
+            onCaptureThumbnailReady={handleCaptureReady}
+            onRequestImport={() => fileInputRef.current?.click()}
+          />
         </section>
 
         {/* Desktop Right Dock: Live Histogram + Manual Parameter Inspector */}

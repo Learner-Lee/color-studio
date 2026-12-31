@@ -10,7 +10,7 @@ test.describe('AI Color Grading Studio — Real WebGL2 GPU & E2E Verification', 
     void browserName;
 
     await page.goto('/');
-    await page.waitForSelector('[data-testid="grading-canvas"]');
+    await page.waitForSelector('[data-testid="studio-app"]');
 
     const result = await page.evaluate(async () => {
       const api = window.__COLOR_STUDIO_ENGINE__;
@@ -206,7 +206,7 @@ test.describe('AI Color Grading Studio — Real WebGL2 GPU & E2E Verification', 
     test.skip(testInfo.project.name !== 'desktop-chrome', 'Tiled consistency suite runs on desktop-chrome');
 
     await page.goto('/');
-    await page.waitForSelector('[data-testid="grading-canvas"]');
+    await page.waitForSelector('[data-testid="studio-app"]');
 
     const consistency = await page.evaluate(async () => {
       const api = window.__COLOR_STUDIO_ENGINE__!;
@@ -344,17 +344,7 @@ test.describe('AI Color Grading Studio — Real WebGL2 GPU & E2E Verification', 
     });
 
     await page.goto('/');
-    await expect(page.getByTestId('grading-canvas')).toBeVisible();
-
-    // Wait for built-in sample to render non-blank pixels on GPU canvas
-    await expect
-      .poll(async () => {
-        return page.evaluate(() => {
-          const c = document.querySelector('[data-testid="grading-canvas"]') as HTMLCanvasElement | null;
-          return c ? c.width * c.height : 0;
-        });
-      })
-      .toBeGreaterThan(10_000);
+    await expect(page.getByTestId('empty-import-state')).toBeVisible();
 
     // Import a custom synthetic JPEG photo via file input
     const jpegBuffer = await page.evaluate(async () => {
@@ -378,13 +368,18 @@ test.describe('AI Color Grading Studio — Real WebGL2 GPU & E2E Verification', 
       buffer: Buffer.from(jpegBuffer),
     });
 
+    await expect(page.getByTestId('grading-canvas')).toBeVisible();
     await expect(page.getByText(/user_sunset_test\.jpg/).first()).toBeVisible();
 
-    // Open AI Workflow Modal -> inspect Prompt -> test invalid JSON -> paste valid Markdown-wrapped JSON
+    // Clicking a built-in style preset applies parameters directly onto the user's photo without replacing it
     const isMobile = testInfo.project.name === 'mobile-viewport';
     if (isMobile) {
       await page.getByTestId('mobile-tab-ai').click();
     }
+    await page.getByTestId('style-preset-coastal_film').click();
+    await expect(page.getByText(/user_sunset_test\.jpg/).first()).toBeVisible();
+
+    // Open AI Workflow Modal -> inspect Prompt -> test invalid JSON -> paste valid Markdown-wrapped JSON
     await page.getByTestId('btn-open-ai-modal').first().click();
     await expect(page.getByTestId('modal-ai-workflow')).toBeVisible();
 

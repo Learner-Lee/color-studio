@@ -1,4 +1,4 @@
-import { GradingAdjustments, GradingRecommendation, TransformAdjustments } from '../cgp/types';
+import { GradingAdjustments, TransformAdjustments } from '../cgp/types';
 import { ParsedCubeLut } from '../color/cubeLut';
 import { computeTransformedDimensions } from '../color/colorMath';
 import { WebGL2Backend } from './webgl2/WebGL2Backend';
@@ -10,7 +10,7 @@ export interface ThumbnailRenderJob {
 }
 
 /**
- * Throttled offscreen GPU thumbnail queue for rendering AI recommendations
+ * Throttled offscreen GPU thumbnail queue for rendering AI recommendations & presets
  * using the user's actual photo without stalling main-thread scrolling on mobile.
  */
 export class ThumbnailQueue {
@@ -30,7 +30,7 @@ export class ThumbnailQueue {
   }
 
   async renderRecommendations(
-    recommendations: GradingRecommendation[],
+    recommendations: Array<{ id: string; adjustments: GradingAdjustments }>,
     transform: TransformAdjustments,
     sourceWidth: number,
     sourceHeight: number,

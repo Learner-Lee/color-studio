@@ -23,7 +23,7 @@ import {
   createDefaultTransform,
 } from '../core/cgp/defaults';
 import { parseCgpText } from '../core/cgp/parser';
-import { BUILT_IN_SAMPLES, BUILT_IN_STYLE_PACKS } from '../core/cgp/presets';
+import { BUILT_IN_STYLE_PRESETS } from '../core/cgp/presets';
 import { decodeRecipeFromHash } from '../core/cgp/shareCodec';
 import { ParsedCubeLut } from '../core/color/cubeLut';
 import { computeTransformedDimensions, fitCropToAspectRatio } from '../core/color/colorMath';
@@ -94,7 +94,6 @@ export interface StudioState {
   // Runtime & Media
   capabilities: EngineCapabilities;
   media: DecodedMedia | null;
-  sampleId: string | null;
   isLoadingMedia: boolean;
   loadError: string | null;
   contextLost: boolean;
@@ -107,9 +106,10 @@ export interface StudioState {
   compareLut: ParsedCubeLut | null;
   lutCatalogVersion: number;
 
-  // AI Recommendations & Comparison
+  // AI Recommendations, Built-in Style Presets & Comparison
   cgpDocument: CgpDocument | null;
   activeRecommendationId: string | null;
+  activeBuiltInPresetId: string | null;
   compareRecommendationId: string | null;
   compareMode: CompareMode;
   splitPosition: number;
@@ -142,7 +142,6 @@ export interface StudioState {
   // Actions
   bootstrap: () => Promise<void>;
   importFile: (file: File) => Promise<void>;
-  loadBuiltInSample: (sampleId: string, applyDefaultRec?: boolean) => Promise<void>;
 
   // Grading mutations (live + commitHistory)
   setMasterStrength: (val: number) => void;
@@ -173,9 +172,9 @@ export interface StudioState {
   setCropRect: (rect: TransformAdjustments['crop']) => void;
   resetTransform: () => void;
 
-  // AI Recommendations & CGP Import
+  // AI Recommendations, Built-in Style Presets & CGP Import
   importCgpText: (rawText: string) => { ok: boolean; error?: string; warningCount: number };
-  applyStylePack: (packId: string) => Promise<void>;
+  applyBuiltInStylePreset: (presetId: string) => Promise<void>;
   selectRecommendation: (id: string) => Promise<void>;
   setCompareRecommendation: (id: string | null) => Promise<void>;
   setRecommendationThumb: (id: string, dataUrl: string) => void;
@@ -224,8 +223,7 @@ function scheduleDraftSave(get: () => StudioState): void {
     if (!s.media) return;
     void saveActiveDraft({
       fileName: s.media.metadata.fileName,
-      sampleId: s.sampleId,
-      blob: s.sampleId ? null : s.media.blob,
+      blob: s.media.blob,
       adjustments: cloneAdjustments(s.adjustments),
       transform: cloneTransform(s.transform),
       cgpDocument: s.cgpDocument,
@@ -237,7 +235,6 @@ function scheduleDraftSave(get: () => StudioState): void {
 export const useStudioStore = create<StudioState>((set, get) => ({
   capabilities: probeEngineCapabilities(),
   media: null,
-  sampleId: null,
   isLoadingMedia: false,
   loadError: null,
   contextLost: false,
@@ -251,6 +248,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
   cgpDocument: null,
   activeRecommendationId: null,
+  activeBuiltInPresetId: null,
   compareRecommendationId: null,
   compareMode: 'none',
   splitPosition: 0.5,
@@ -284,22 +282,13 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         ? decodeRecipeFromHash(window.location.hash)
         : null;
 
-    // Try restoring active draft (iOS Safari background reload recovery!)
+    // Restore active user photo draft if present (iOS Safari background reload recovery)
     const draft = await loadActiveDraft();
-    if (draft && (draft.blob || draft.sampleId)) {
+    if (draft && draft.blob) {
       try {
         set({ isLoadingMedia: true, loadError: null });
-        let blob: Blob;
-        if (draft.blob) {
-          blob = draft.blob;
-        } else {
-          const sample =
-            BUILT_IN_SAMPLES.find((s) => s.id === draft.sampleId) ?? BUILT_IN_SAMPLES[0];
-          const res = await fetch(sample.url);
-          blob = await res.blob();
-        }
         const decoded = await decodeImageFile(
-          blob,
+          draft.blob,
           draft.fileName,
           get().capabilities.recommendedProxyMaxEdge,
         );
@@ -309,13 +298,13 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
         set({
           media: decoded,
-          sampleId: draft.sampleId ?? null,
           isLoadingMedia: false,
           adjustments: restoredAdj,
           transform: restoredTransform,
           activeLut: lut,
           cgpDocument: draft.cgpDocument,
           activeRecommendationId: shared ? null : draft.activeRecommendationId,
+          activeBuiltInPresetId: null,
           recommendationThumbs: {},
           restoredFromDraft: true,
           history: [makeHistoryEntry('恢复上次编辑', restoredAdj, restoredTransform)],
@@ -324,7 +313,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
         if (shared) {
           get().pushToast('success', `已导入分享配方：${shared.name || '自定义配方'}`);
-        } else if (!draft.sampleId) {
+        } else {
           get().pushToast('info', `已自动恢复上次未完成的照片：${draft.fileName}`);
         }
         return;
@@ -333,8 +322,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       }
     }
 
-    // Fresh launch: load built-in Seaside Golden Hour sample with default CGP recommendations
-    await get().loadBuiltInSample(BUILT_IN_SAMPLES[0].id, false);
+    // Fresh launch: stay in clean empty state (zero built-in images)
     if (shared) {
       const lut = shared.adjustments.lut
         ? await lutRegistry.ensureLoaded(shared.adjustments.lut.id)
@@ -344,7 +332,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         activeLut: lut,
       });
       get().commitHistory(`分享配方：${shared.name || '自定义'}`);
-      get().pushToast('success', `已应用链接中的调色配方：${shared.name || '自定义配方'}`);
+      get().pushToast('info', `已载入链接中的调色配方「${shared.name || '自定义配方'}」，请导入照片查看效果`);
     }
   },
 
@@ -357,20 +345,23 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         get().capabilities.recommendedProxyMaxEdge,
       );
       const prev = get().media;
-      const freshAdj = createDefaultAdjustments();
+      const hadNoMedia = !prev;
+      const nextAdj = hadNoMedia ? cloneAdjustments(get().adjustments) : createDefaultAdjustments();
+      const nextLut = hadNoMedia ? get().activeLut : null;
+      const nextPresetId = hadNoMedia ? get().activeBuiltInPresetId : null;
       const freshTransform = createDefaultTransform();
 
       set({
         media: decoded,
-        sampleId: null,
         isLoadingMedia: false,
         loadError: null,
-        adjustments: freshAdj,
+        adjustments: nextAdj,
         transform: freshTransform,
-        activeLut: null,
+        activeLut: nextLut,
         compareLut: null,
         cgpDocument: null,
         activeRecommendationId: null,
+        activeBuiltInPresetId: nextPresetId,
         compareRecommendationId: null,
         compareMode: 'none',
         recommendationThumbs: {},
@@ -380,7 +371,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         panY: 0,
         eyedropperActive: false,
         restoredFromDraft: false,
-        history: [makeHistoryEntry(`导入 ${file.name}`, freshAdj, freshTransform)],
+        history: [makeHistoryEntry(`导入 ${file.name}`, nextAdj, freshTransform)],
         historyIndex: 0,
       });
 
@@ -392,61 +383,6 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       );
     } catch (err) {
       const message = err instanceof Error ? err.message : '导入照片失败';
-      set({ isLoadingMedia: false, loadError: message });
-      get().pushToast('error', message);
-    }
-  },
-
-  loadBuiltInSample: async (sampleId: string, applyDefaultRec = false) => {
-    const sample = BUILT_IN_SAMPLES.find((s) => s.id === sampleId);
-    if (!sample) return;
-    set({ isLoadingMedia: true, loadError: null });
-    try {
-      const res = await fetch(sample.url);
-      if (!res.ok) throw new Error(`样片加载失败 (${res.status})`);
-      const blob = await res.blob();
-      const decoded = await decodeImageFile(
-        blob,
-        `${sample.id}.jpg`,
-        get().capabilities.recommendedProxyMaxEdge,
-      );
-      const prev = get().media;
-      const defaultRec =
-        sample.cgpDocument.recommendations.find((r) => r.recommended) ??
-        sample.cgpDocument.recommendations[0];
-      const nextAdj =
-        applyDefaultRec && defaultRec
-          ? cloneAdjustments(defaultRec.adjustments)
-          : createDefaultAdjustments();
-      const nextTransform = createDefaultTransform();
-
-      set({
-        media: decoded,
-        sampleId: sample.id,
-        isLoadingMedia: false,
-        loadError: null,
-        adjustments: nextAdj,
-        transform: nextTransform,
-        activeLut: null,
-        compareLut: null,
-        cgpDocument: sample.cgpDocument,
-        activeRecommendationId: applyDefaultRec && defaultRec ? defaultRec.id : null,
-        compareRecommendationId: null,
-        compareMode: 'none',
-        recommendationThumbs: {},
-        parseWarnings: [],
-        zoom: 1,
-        panX: 0,
-        panY: 0,
-        eyedropperActive: false,
-        history: [makeHistoryEntry(`加载样片：${sample.name}`, nextAdj, nextTransform)],
-        historyIndex: 0,
-      });
-
-      releaseDecodedMedia(prev);
-      scheduleDraftSave(get);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : '加载样片失败';
       set({ isLoadingMedia: false, loadError: message });
       get().pushToast('error', message);
     }
@@ -724,6 +660,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     set({
       cgpDocument: doc,
       activeRecommendationId: primary.id,
+      activeBuiltInPresetId: null,
       compareRecommendationId: doc.recommendations.length > 1 ? doc.recommendations[1].id : null,
       adjustments: nextAdj,
       recommendationThumbs: {},
@@ -749,30 +686,21 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     return { ok: true, warningCount: res.warnings.length };
   },
 
-  applyStylePack: async (packId) => {
-    const pack = BUILT_IN_STYLE_PACKS.find((p) => p.id === packId);
-    if (!pack) return;
-    const doc = pack.cgpDocument;
-    const primary = doc.recommendations.find((r) => r.recommended) ?? doc.recommendations[0];
-    if (!primary) return;
+  applyBuiltInStylePreset: async (presetId) => {
+    const preset = BUILT_IN_STYLE_PRESETS.find((p) => p.id === presetId);
+    if (!preset) return;
 
-    const nextAdj = cloneAdjustments(primary.adjustments);
+    const nextAdj = cloneAdjustments(preset.adjustments);
     const lut = nextAdj.lut ? await lutRegistry.ensureLoaded(nextAdj.lut.id) : null;
 
-    // Strictly preserves current user photo (`media`, `sampleId`, `transform`) — only applies grading looks!
     set({
-      cgpDocument: doc,
-      activeRecommendationId: primary.id,
-      compareRecommendationId: doc.recommendations.length > 1 ? doc.recommendations[1].id : null,
+      activeBuiltInPresetId: preset.id,
+      activeRecommendationId: null,
       adjustments: nextAdj,
       activeLut: lut,
-      compareLut: null,
-      recommendationThumbs: {},
-      parseWarnings: [],
     });
-    get().commitHistory(`套用风格组：${pack.name} · ${primary.name}`);
+    get().commitHistory(`套用风格预设：${preset.name}`);
     scheduleDraftSave(get);
-    get().pushToast('info', `已对当前照片套用「${pack.name}」风格组（共 ${doc.recommendations.length} 套方案）`);
   },
 
   selectRecommendation: async (id) => {
@@ -786,6 +714,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
     set({
       activeRecommendationId: rec.id,
+      activeBuiltInPresetId: null,
       adjustments: nextAdj,
       activeLut: lut,
     });
@@ -822,6 +751,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       adjustments: def,
       activeLut: null,
       activeRecommendationId: null,
+      activeBuiltInPresetId: null,
     });
     get().commitHistory('重置全部调色参数');
     scheduleDraftSave(get);
@@ -946,8 +876,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       id: `proj_${now.toString(36)}`,
       name: name.trim() || s.media.metadata.fileName.replace(/\.[^.]+$/, ''),
       fileName: s.media.metadata.fileName,
-      sampleId: s.sampleId,
-      blob: s.sampleId ? null : s.media.blob,
+      blob: s.media.blob,
       thumbnailDataUrl: thumbDataUrl,
       adjustments: cloneAdjustments(s.adjustments),
       transform: cloneTransform(s.transform),
@@ -962,19 +891,14 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   },
 
   openSavedProject: async (project) => {
+    if (!project.blob) {
+      get().pushToast('error', '该项目缺少原图数据，无法恢复');
+      return;
+    }
     set({ isLoadingMedia: true, loadError: null });
     try {
-      let blob: Blob;
-      if (project.blob) {
-        blob = project.blob;
-      } else {
-        const sample =
-          BUILT_IN_SAMPLES.find((s) => s.id === project.sampleId) ?? BUILT_IN_SAMPLES[0];
-        const res = await fetch(sample.url);
-        blob = await res.blob();
-      }
       const decoded = await decodeImageFile(
-        blob,
+        project.blob,
         project.fileName,
         get().capabilities.recommendedProxyMaxEdge,
       );
@@ -985,13 +909,13 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
       set({
         media: decoded,
-        sampleId: project.sampleId ?? null,
         isLoadingMedia: false,
         adjustments: adj,
         transform: tr,
         activeLut: lut,
         cgpDocument: project.cgpDocument,
         activeRecommendationId: project.activeRecommendationId,
+        activeBuiltInPresetId: null,
         recommendationThumbs: {},
         activeModal: 'none',
         history: [makeHistoryEntry(`打开项目：${project.name}`, adj, tr)],

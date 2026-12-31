@@ -10,8 +10,7 @@ const STORE_PRESETS = 'presets';
 export interface ActiveDraftRecord {
   key: 'current';
   fileName: string;
-  sampleId?: string | null;
-  blob?: Blob | null;
+  blob: Blob;
   adjustments: GradingAdjustments;
   transform: TransformAdjustments;
   cgpDocument: CgpDocument | null;
@@ -23,8 +22,7 @@ export interface SavedProjectRecord {
   id: string;
   name: string;
   fileName: string;
-  sampleId?: string | null;
-  blob?: Blob | null;
+  blob: Blob;
   thumbnailDataUrl: string;
   adjustments: GradingAdjustments;
   transform: TransformAdjustments;
