@@ -510,7 +510,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   },
 
   selectLut: async (lutId, strength = 100) => {
-    if (!lutId) {
+    // Clicking the currently active LUT again toggles it off
+    if (!lutId || get().adjustments.lut?.id === lutId) {
       set((s) => ({
         activeLut: null,
         adjustments: { ...s.adjustments, lut: null },
@@ -687,6 +688,19 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   },
 
   applyBuiltInStylePreset: async (presetId) => {
+    // Clicking the currently active preset again toggles back to the original ungraded photo
+    if (get().activeBuiltInPresetId === presetId) {
+      set({
+        activeBuiltInPresetId: null,
+        activeRecommendationId: null,
+        adjustments: createDefaultAdjustments(),
+        activeLut: null,
+      });
+      get().commitHistory('取消风格预设（恢复原图）');
+      scheduleDraftSave(get);
+      return;
+    }
+
     const preset = BUILT_IN_STYLE_PRESETS.find((p) => p.id === presetId);
     if (!preset) return;
 
@@ -704,6 +718,19 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   },
 
   selectRecommendation: async (id) => {
+    // Clicking the currently active AI recommendation again toggles back to the original photo
+    if (get().activeRecommendationId === id) {
+      set({
+        activeRecommendationId: null,
+        activeBuiltInPresetId: null,
+        adjustments: createDefaultAdjustments(),
+        activeLut: null,
+      });
+      get().commitHistory('取消 AI 方案（恢复原图）');
+      scheduleDraftSave(get);
+      return;
+    }
+
     const doc = get().cgpDocument;
     if (!doc) return;
     const rec = doc.recommendations.find((r) => r.id === id);

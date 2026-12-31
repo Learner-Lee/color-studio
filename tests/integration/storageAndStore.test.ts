@@ -10,7 +10,11 @@ import {
   saveLocalPreset,
   saveProject,
 } from '@/core/storage/studioDb';
-import { createDefaultAdjustments, createDefaultTransform } from '@/core/cgp/defaults';
+import {
+  createDefaultAdjustments,
+  createDefaultTransform,
+  isIdentityAdjustments,
+} from '@/core/cgp/defaults';
 import { EXAMPLE_CGP_DOCUMENT } from '@/core/cgp/presets';
 import { useStudioStore } from '@/store/useStudioStore';
 
@@ -137,5 +141,18 @@ describe('IndexedDB Persistence & Zustand Studio Store Integration', () => {
     expect(useStudioStore.getState().transform.rotate_deg).toBe(90);
     expect(useStudioStore.getState().activeBuiltInPresetId).toBe('hk_neon_retro');
     expect(useStudioStore.getState().adjustments.details.grain).toBe(22);
+
+    // Clicking the already-active preset again toggles back to original ungraded state
+    await useStudioStore.getState().applyBuiltInStylePreset('hk_neon_retro');
+    expect(useStudioStore.getState().activeBuiltInPresetId).toBeNull();
+    expect(isIdentityAdjustments(useStudioStore.getState().adjustments)).toBe(true);
+    expect(useStudioStore.getState().media).toBe(fakeUserMedia);
+
+    // Clicking the already-active AI recommendation again also toggles back to original
+    await useStudioStore.getState().selectRecommendation('coastal_film');
+    expect(useStudioStore.getState().activeRecommendationId).toBe('coastal_film');
+    await useStudioStore.getState().selectRecommendation('coastal_film');
+    expect(useStudioStore.getState().activeRecommendationId).toBeNull();
+    expect(isIdentityAdjustments(useStudioStore.getState().adjustments)).toBe(true);
   });
 });

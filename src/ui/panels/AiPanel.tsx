@@ -134,6 +134,7 @@ export const AiPanel: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => void selectRecommendation(rec.id)}
+                    title={isActive ? '再次点击恢复原图' : `应用方案：${rec.name}`}
                     className="block w-full text-left"
                     data-testid={`rec-card-${rec.id}`}
                   >
@@ -284,7 +285,7 @@ export const AiPanel: React.FC = () => {
       <div className="space-y-2 border-t border-white/10 pt-2.5">
         <div className="flex items-center justify-between text-[11px]">
           <span className="font-medium text-zinc-400">
-            内置风格参数预设（点击直接应用至当前照片）
+            内置风格参数预设（点击应用 · 再点恢复原图）
           </span>
           <button
             type="button"
@@ -306,6 +307,7 @@ export const AiPanel: React.FC = () => {
                 key={preset.id}
                 type="button"
                 onClick={() => void applyBuiltInStylePreset(preset.id)}
+                title={isActive ? '再次点击恢复原图' : `套用预设：${preset.name}`}
                 className={`w-24 shrink-0 overflow-hidden rounded-xl border text-left transition-all ${
                   isActive
                     ? 'border-amber-400 bg-amber-500/10 ring-1 ring-amber-400/50'
