@@ -23,7 +23,7 @@ import {
   createDefaultTransform,
 } from '../core/cgp/defaults';
 import { parseCgpText } from '../core/cgp/parser';
-import { BUILT_IN_SAMPLES } from '../core/cgp/presets';
+import { BUILT_IN_SAMPLES, BUILT_IN_STYLE_PACKS } from '../core/cgp/presets';
 import { decodeRecipeFromHash } from '../core/cgp/shareCodec';
 import { ParsedCubeLut } from '../core/color/cubeLut';
 import { computeTransformedDimensions, fitCropToAspectRatio } from '../core/color/colorMath';
@@ -175,6 +175,7 @@ export interface StudioState {
 
   // AI Recommendations & CGP Import
   importCgpText: (rawText: string) => { ok: boolean; error?: string; warningCount: number };
+  applyStylePack: (packId: string) => Promise<void>;
   selectRecommendation: (id: string) => Promise<void>;
   setCompareRecommendation: (id: string | null) => Promise<void>;
   setRecommendationThumb: (id: string, dataUrl: string) => void;
@@ -746,6 +747,32 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       `成功解析 ${doc.recommendations.length} 套 AI 调色方案${res.warnings.length > 0 ? `（自动规范化 ${res.warnings.length} 项）` : ''}`,
     );
     return { ok: true, warningCount: res.warnings.length };
+  },
+
+  applyStylePack: async (packId) => {
+    const pack = BUILT_IN_STYLE_PACKS.find((p) => p.id === packId);
+    if (!pack) return;
+    const doc = pack.cgpDocument;
+    const primary = doc.recommendations.find((r) => r.recommended) ?? doc.recommendations[0];
+    if (!primary) return;
+
+    const nextAdj = cloneAdjustments(primary.adjustments);
+    const lut = nextAdj.lut ? await lutRegistry.ensureLoaded(nextAdj.lut.id) : null;
+
+    // Strictly preserves current user photo (`media`, `sampleId`, `transform`) — only applies grading looks!
+    set({
+      cgpDocument: doc,
+      activeRecommendationId: primary.id,
+      compareRecommendationId: doc.recommendations.length > 1 ? doc.recommendations[1].id : null,
+      adjustments: nextAdj,
+      activeLut: lut,
+      compareLut: null,
+      recommendationThumbs: {},
+      parseWarnings: [],
+    });
+    get().commitHistory(`套用风格组：${pack.name} · ${primary.name}`);
+    scheduleDraftSave(get);
+    get().pushToast('info', `已对当前照片套用「${pack.name}」风格组（共 ${doc.recommendations.length} 套方案）`);
   },
 
   selectRecommendation: async (id) => {

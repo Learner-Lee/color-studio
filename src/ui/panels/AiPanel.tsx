@@ -11,7 +11,7 @@ import {
   SplitSquareHorizontal,
 } from 'lucide-react';
 import { encodeRecipeToHash } from '../../core/cgp/shareCodec';
-import { BUILT_IN_SAMPLES } from '../../core/cgp/presets';
+import { BUILT_IN_STYLE_PACKS } from '../../core/cgp/presets';
 import { useStudioStore } from '../../store/useStudioStore';
 import { StudioSlider } from '../components/StudioSlider';
 
@@ -25,7 +25,6 @@ export const AiPanel: React.FC = () => {
   const recommendationThumbs = useStudioStore((s) => s.recommendationThumbs);
   const adjustments = useStudioStore((s) => s.adjustments);
   const parseWarnings = useStudioStore((s) => s.parseWarnings);
-  const sampleId = useStudioStore((s) => s.sampleId);
 
   const selectRecommendation = useStudioStore((s) => s.selectRecommendation);
   const setCompareRecommendation = useStudioStore((s) => s.setCompareRecommendation);
@@ -36,7 +35,7 @@ export const AiPanel: React.FC = () => {
   const setActiveModal = useStudioStore((s) => s.setActiveModal);
   const resetAllAdjustments = useStudioStore((s) => s.resetAllAdjustments);
   const saveCurrentAsPreset = useStudioStore((s) => s.saveCurrentAsPreset);
-  const loadBuiltInSample = useStudioStore((s) => s.loadBuiltInSample);
+  const applyStylePack = useStudioStore((s) => s.applyStylePack);
   const pushToast = useStudioStore((s) => s.pushToast);
 
   const activeRec = cgpDocument?.recommendations.find((r) => r.id === activeRecommendationId) ?? null;
@@ -285,26 +284,40 @@ export const AiPanel: React.FC = () => {
         </div>
       )}
 
-      {/* Quick built-in sample switcher for effortless demoing */}
+      {/* Built-in Style Packs: strictly applies grading looks onto the user's current photo without replacing it */}
       <div className="border-t border-white/10 pt-2.5">
-        <p className="mb-1.5 text-[11px] font-medium text-zinc-500">内置测试样片（含预设 AI 方案）</p>
+        <div className="mb-1.5 flex items-center justify-between">
+          <p className="text-[11px] font-medium text-zinc-400">
+            内置参考风格组（应用于当前照片）
+          </p>
+          <button
+            type="button"
+            onClick={() => setActiveModal('projects')}
+            className="text-[10px] text-zinc-500 hover:text-zinc-300"
+          >
+            更换测试原图 →
+          </button>
+        </div>
         <div className="grid grid-cols-3 gap-1.5">
-          {BUILT_IN_SAMPLES.map((sample) => (
-            <button
-              key={sample.id}
-              type="button"
-              onClick={() => void loadBuiltInSample(sample.id, true)}
-              className={`rounded-lg border px-2 py-1.5 text-left transition-colors ${
-                sampleId === sample.id
-                  ? 'border-amber-400/60 bg-amber-500/10 text-amber-200'
-                  : 'border-white/10 bg-white/[0.03] text-zinc-300 hover:bg-white/[0.07]'
-              }`}
-              data-testid={`sample-btn-${sample.id}`}
-            >
-              <div className="truncate text-[11px] font-medium">{sample.name}</div>
-              <div className="truncate text-[9px] text-zinc-500">{sample.subtitle}</div>
-            </button>
-          ))}
+          {BUILT_IN_STYLE_PACKS.map((pack) => {
+            const isPackActive = cgpDocument === pack.cgpDocument;
+            return (
+              <button
+                key={pack.id}
+                type="button"
+                onClick={() => void applyStylePack(pack.id)}
+                className={`rounded-lg border px-2 py-1.5 text-left transition-colors ${
+                  isPackActive
+                    ? 'border-amber-400/60 bg-amber-500/10 text-amber-200'
+                    : 'border-white/10 bg-white/[0.03] text-zinc-300 hover:bg-white/[0.07]'
+                }`}
+                data-testid={`style-pack-btn-${pack.id}`}
+              >
+                <div className="truncate text-[11px] font-medium">{pack.name}</div>
+                <div className="truncate text-[9px] text-zinc-500">{pack.subtitle}</div>
+              </button>
+            );
+          })}
         </div>
       </div>
     </div>

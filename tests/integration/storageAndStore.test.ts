@@ -127,5 +127,16 @@ describe('IndexedDB Persistence & Zustand Studio Store Integration', () => {
     expect(useStudioStore.getState().adjustments.light.exposure_ev).toBe(0);
     await useStudioStore.getState().applyLocalPreset(useStudioStore.getState().localPresets[0]);
     expect(useStudioStore.getState().adjustments.light.exposure_ev).toBe(0.75);
+
+    // Built-in style pack strictly applies grading looks without touching current user photo (media / sampleId / transform)
+    const fakeUserMedia = { originalWidth: 4032, originalHeight: 3024 } as never;
+    useStudioStore.setState({ media: fakeUserMedia, sampleId: null });
+    useStudioStore.getState().rotate90('cw');
+    await useStudioStore.getState().applyStylePack('urban_neon_night');
+    expect(useStudioStore.getState().media).toBe(fakeUserMedia);
+    expect(useStudioStore.getState().sampleId).toBeNull();
+    expect(useStudioStore.getState().transform.rotate_deg).toBe(90);
+    expect(useStudioStore.getState().activeRecommendationId).toBe('hk_neon_retro');
+    expect(useStudioStore.getState().adjustments.details.grain).toBe(22);
   });
 });

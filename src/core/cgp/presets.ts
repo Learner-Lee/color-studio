@@ -463,6 +463,34 @@ export const SAMPLE_CGP_DOCUMENTS: Record<string, CgpDocument> = {
   },
 };
 
+export interface BuiltInStylePack {
+  id: string;
+  name: string;
+  subtitle: string;
+  cgpDocument: CgpDocument;
+}
+
+export const BUILT_IN_STYLE_PACKS: BuiltInStylePack[] = [
+  {
+    id: 'seaside_golden_hour',
+    name: '风光胶片',
+    subtitle: '胶片 · 日系 · 青橙',
+    cgpDocument: SAMPLE_CGP_DOCUMENTS.seaside_golden_hour,
+  },
+  {
+    id: 'urban_neon_night',
+    name: '港风夜景',
+    subtitle: '霓虹 · 赛博 · 黑白',
+    cgpDocument: SAMPLE_CGP_DOCUMENTS.urban_neon_night,
+  },
+  {
+    id: 'portrait_studio_warm',
+    name: '人像杂志',
+    subtitle: '自然肤色 · 北欧 · Portra',
+    cgpDocument: SAMPLE_CGP_DOCUMENTS.portrait_studio_warm,
+  },
+];
+
 export const BUILT_IN_SAMPLES: BuiltInSample[] = [
   {
     id: 'seaside_golden_hour',

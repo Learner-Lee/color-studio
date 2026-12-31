@@ -248,24 +248,29 @@ export const ProjectsModal: React.FC<ProjectsModalProps> = ({ captureThumbnail }
           )}
 
           {tab === 'samples' && (
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-              {BUILT_IN_SAMPLES.map((s) => (
-                <button
-                  key={s.id}
-                  type="button"
-                  onClick={() => {
-                    void loadBuiltInSample(s.id, true);
-                    setActiveModal('none');
-                  }}
-                  className="overflow-hidden rounded-xl border border-white/10 bg-white/[0.03] text-left hover:border-amber-400/60"
-                >
-                  <img src={s.url} alt={s.name} className="aspect-[3/2] w-full object-cover" />
-                  <div className="p-2">
-                    <div className="text-xs font-semibold text-white">{s.name}</div>
-                    <div className="text-[10px] text-zinc-400">{s.subtitle}</div>
-                  </div>
-                </button>
-              ))}
+            <div className="space-y-2.5">
+              <p className="rounded-lg bg-amber-500/10 px-2.5 py-2 text-[11px] text-amber-200/90">
+                此处用于切换内置测试原图（点击会替换当前画布照片，原文件不受影响）。如需仅套用风格保留当前照片，请使用「AI 推荐」面板中的内置参考风格组。
+              </p>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                {BUILT_IN_SAMPLES.map((s) => (
+                  <button
+                    key={s.id}
+                    type="button"
+                    onClick={() => {
+                      void loadBuiltInSample(s.id, true);
+                      setActiveModal('none');
+                    }}
+                    className="overflow-hidden rounded-xl border border-white/10 bg-white/[0.03] text-left hover:border-amber-400/60"
+                  >
+                    <img src={s.url} alt={s.name} className="aspect-[3/2] w-full object-cover" />
+                    <div className="p-2">
+                      <div className="text-xs font-semibold text-white">{s.name}</div>
+                      <div className="text-[10px] text-zinc-400">{s.subtitle}</div>
+                    </div>
+                  </button>
+                ))}
+              </div>
             </div>
           )}
 
