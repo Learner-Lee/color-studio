@@ -128,6 +128,8 @@ export const ExportModal: React.FC = () => {
             disabled={exporting}
             onClick={() => setActiveModal('none')}
             className="rounded-lg p-1.5 text-zinc-400 hover:bg-white/10 hover:text-white disabled:opacity-40"
+            data-testid="btn-close-export"
+            aria-label="关闭导出窗口"
           >
             <X className="h-4 w-4" />
           </button>

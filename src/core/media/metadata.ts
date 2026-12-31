@@ -245,6 +245,7 @@ export async function inspectMediaFile(
       jfif: false,
       ihdr: false,
       mergeOutput: true,
+      translateValues: false,
     });
     if (raw && typeof raw === 'object') {
       parsed = raw as Record<string, unknown>;

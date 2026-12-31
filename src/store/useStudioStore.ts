@@ -258,7 +258,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
   activeTab: 'ai',
   activeModal: 'none',
-  showHistogram: true,
+  showHistogram: typeof window !== 'undefined' ? window.innerWidth >= 1024 : true,
   showClipping: false,
   histogram: null,
   eyedropperActive: false,

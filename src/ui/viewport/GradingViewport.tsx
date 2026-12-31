@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   Eye,
   Pipette,
   RotateCcw,
@@ -73,6 +74,7 @@ export const GradingViewport: React.FC<GradingViewportProps> = ({ onCaptureThumb
 
   const setCompareMode = useStudioStore((s) => s.setCompareMode);
   const setSplitPosition = useStudioStore((s) => s.setSplitPosition);
+  const toggleHistogram = useStudioStore((s) => s.toggleHistogram);
   const toggleClipping = useStudioStore((s) => s.toggleClipping);
   const setHistogram = useStudioStore((s) => s.setHistogram);
   const setZoomPan = useStudioStore((s) => s.setZoomPan);
@@ -679,7 +681,7 @@ export const GradingViewport: React.FC<GradingViewportProps> = ({ onCaptureThumb
       {media && !isCropEditing && (
         <div
           onPointerDown={(e) => e.stopPropagation()}
-          className="absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-full border border-white/10 bg-[#12141a]/85 px-2 py-1 shadow-xl backdrop-blur-md"
+          className="absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-1 whitespace-nowrap rounded-full border border-white/10 bg-[#12141a]/85 px-2 py-1 shadow-xl backdrop-blur-md"
         >
           <button
             type="button"
@@ -738,6 +740,17 @@ export const GradingViewport: React.FC<GradingViewportProps> = ({ onCaptureThumb
               <span>A/B</span>
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={toggleHistogram}
+            title="显示/隐藏直方图"
+            className={`flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium transition-colors lg:hidden ${
+              showHistogram ? 'bg-amber-500/25 text-amber-300' : 'text-zinc-300 hover:bg-white/10'
+            }`}
+          >
+            <Activity className="h-3.5 w-3.5" />
+          </button>
 
           {zoom > 1.02 && (
             <button

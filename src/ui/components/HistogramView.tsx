@@ -68,13 +68,15 @@ export const HistogramView: React.FC<HistogramViewProps> = ({
       }`}
       data-testid="histogram-view"
     >
-      <div className="mb-1.5 flex items-center justify-between text-[10px]">
-        <span className="font-semibold tracking-wider text-zinc-400 uppercase">RGB / Luma 直方图</span>
+      <div className="mb-1 flex items-center justify-between gap-1 text-[10px] whitespace-nowrap">
+        <span className="font-semibold tracking-wider text-zinc-400 uppercase">
+          {compact ? 'RGB' : 'RGB / Luma 直方图'}
+        </span>
         <button
           type="button"
           onClick={onToggleClipping}
           title="切换高光/阴影溢出斑马纹提示"
-          className={`flex items-center gap-1.5 rounded-md px-1.5 py-0.5 font-mono transition-colors ${
+          className={`flex items-center gap-1 rounded-md px-1.5 py-0.5 font-mono transition-colors ${
             showClipping
               ? 'bg-amber-500/20 text-amber-300 ring-1 ring-amber-400/50'
               : 'bg-white/5 text-zinc-400 hover:text-zinc-200'
