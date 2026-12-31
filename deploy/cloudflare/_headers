@@ -1,0 +1,10 @@
+/*
+  Cloudflare Pages headers configuration
+  Copy to public/_headers if COOP/COEP headers are needed for multi-threaded WASM in future phases.
+  Note: Phase 1 works without SharedArrayBuffer so static hosting on GitHub Pages, Vercel, and Cloudflare Pages works out of the box.
+*/
+/*
+  X-Content-Type-Options: nosniff
+  X-Frame-Options: DENY
+  Referrer-Policy: no-referrer
+  Permissions-Policy: camera=(), microphone=(), geolocation=()
