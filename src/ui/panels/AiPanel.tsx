@@ -19,6 +19,8 @@ export const AiPanel: React.FC = () => {
   const [showAnalysis, setShowAnalysis] = useState(false);
 
   const media = useStudioStore((s) => s.media);
+  const videoMedia = useStudioStore((s) => s.videoMedia);
+  const hasSource = Boolean(media || videoMedia);
   const cgpDocument = useStudioStore((s) => s.cgpDocument);
   const activeRecommendationId = useStudioStore((s) => s.activeRecommendationId);
   const activeBuiltInPresetId = useStudioStore((s) => s.activeBuiltInPresetId);
@@ -148,10 +150,10 @@ export const AiPanel: React.FC = () => {
                         />
                       ) : (
                         <div className="flex h-full w-full items-center justify-center text-[10px] text-zinc-500">
-                          {media ? (
+                          {hasSource ? (
                             <div className="h-4 w-4 animate-spin rounded-full border-2 border-zinc-600 border-t-amber-400" />
                           ) : (
-                            '待导入照片'
+                            '待导入素材'
                           )}
                         </div>
                       )}
@@ -315,7 +317,7 @@ export const AiPanel: React.FC = () => {
                 }`}
                 data-testid={`style-preset-${preset.id}`}
               >
-                {media && (
+                {hasSource && (
                   <div className="relative aspect-[4/3] w-full overflow-hidden bg-zinc-950">
                     {thumb ? (
                       <img
@@ -341,7 +343,7 @@ export const AiPanel: React.FC = () => {
                     <span className="truncate text-[11px] font-semibold text-zinc-100">
                       {preset.name}
                     </span>
-                    {!media && isActive && <Check className="h-3 w-3 shrink-0 text-amber-400" />}
+                    {!hasSource && isActive && <Check className="h-3 w-3 shrink-0 text-amber-400" />}
                   </div>
                   <div className="truncate text-[9px] text-zinc-500">{preset.tag}</div>
                 </div>

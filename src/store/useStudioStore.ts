@@ -11,6 +11,7 @@ import {
   GradingAdjustments,
   HslBandAdjustment,
   HslColorKey,
+  InputColorProfile,
   LightAdjustments,
   LutInputSpace,
   TransformAdjustments,
@@ -37,6 +38,14 @@ import {
 } from '../core/engine/RenderBackend';
 import { probeEngineCapabilities } from '../core/engine/webgl2/WebGL2Backend';
 import { DecodedMedia, decodeImageFile, releaseDecodedMedia } from '../core/media/decoder';
+import { DecodedVideoMedia, decodeVideoFile, releaseDecodedVideo } from '../core/media/videoDecoder';
+import { isVideoFile } from '../core/media/videoMetadata';
+import { probeVideoCapabilities, VideoRuntimeCapabilities } from '../core/media/videoCapabilities';
+import {
+  captureManualKeyframe,
+  ExtractedKeyframe,
+  extractVideoKeyframes,
+} from '../core/media/videoKeyframes';
 import {
   clearActiveDraft,
   clearAllLocalStorageData,
@@ -115,9 +124,12 @@ function makeHistoryEntry(
 export interface StudioState {
   // Runtime & Media
   capabilities: EngineCapabilities;
+  videoCapabilities: VideoRuntimeCapabilities;
   preferredBackend: PreferredRenderBackend;
   backendFallbackReason: string | null;
   media: DecodedMedia | null;
+  videoMedia: DecodedVideoMedia | null;
+  videoKeyframes: ExtractedKeyframe[];
   isLoadingMedia: boolean;
   loadProgressText: string | null;
   loadError: string | null;
@@ -176,7 +188,12 @@ export interface StudioState {
   // Actions
   bootstrap: () => Promise<void>;
   importFile: (file: File) => Promise<void>;
+  importVideoFile: (file: File) => Promise<void>;
   importFiles: (files: File[]) => Promise<void>;
+  extractKeyframesForActiveVideo: (count?: number) => Promise<ExtractedKeyframe[]>;
+  addCurrentVideoKeyframe: () => void;
+  removeVideoKeyframe: (id: string) => void;
+  setInputProfile: (profile: InputColorProfile) => void;
   addFilesToBatch: (files: File[]) => Promise<void>;
   selectBatchItem: (id: string) => Promise<void>;
   toggleBatchItemSelected: (id: string) => void;
@@ -361,9 +378,12 @@ function scheduleDraftSave(get: () => StudioState): void {
 
 export const useStudioStore = create<StudioState>((set, get) => ({
   capabilities: probeEngineCapabilities(),
+  videoCapabilities: probeVideoCapabilities(),
   preferredBackend: 'auto',
   backendFallbackReason: null,
   media: null,
+  videoMedia: null,
+  videoKeyframes: [],
   isLoadingMedia: false,
   loadProgressText: null,
   loadError: null,
@@ -476,6 +496,10 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   },
 
   importFile: async (file: File) => {
+    if (isVideoFile(file.name, file.type)) {
+      await get().importVideoFile(file);
+      return;
+    }
     set({ isLoadingMedia: true, loadProgressText: `正在读取 ${file.name}...`, loadError: null });
     try {
       const decoded = await decodeImageFile(
@@ -485,7 +509,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         (stage) => set({ loadProgressText: stage }),
       );
       const prev = get().media;
-      const hadNoMedia = !prev;
+      const prevVideo = get().videoMedia;
+      const hadNoMedia = !prev && !prevVideo;
       const nextAdj = hadNoMedia ? cloneAdjustments(get().adjustments) : createDefaultAdjustments();
       const nextLut = hadNoMedia ? get().activeLut : null;
       const nextPresetId = hadNoMedia ? get().activeBuiltInPresetId : null;
@@ -493,6 +518,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
       set({
         media: decoded,
+        videoMedia: null,
+        videoKeyframes: [],
         isLoadingMedia: false,
         loadProgressText: null,
         loadError: null,
@@ -518,6 +545,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       });
 
       releaseDecodedMedia(prev);
+      releaseDecodedVideo(prevVideo);
       scheduleDraftSave(get);
       const decodeBadge =
         decoded.decodePath === 'libraw-wasm'
@@ -536,10 +564,102 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     }
   },
 
+  importVideoFile: async (file: File) => {
+    set({ isLoadingMedia: true, loadProgressText: `正在解析视频 ${file.name}...`, loadError: null });
+    try {
+      const decoded = await decodeVideoFile(file, (stage) => set({ loadProgressText: stage }));
+      const prevPhoto = get().media;
+      const prevVideo = get().videoMedia;
+      const prevBatch = get().batchItems;
+      for (const item of prevBatch) revokeBatchThumb(item);
+
+      const nextAdj = createDefaultAdjustments();
+      nextAdj.input_profile = decoded.metadata.detectedProfile;
+      const freshTransform = createDefaultTransform();
+
+      set({
+        media: null,
+        videoMedia: decoded,
+        videoKeyframes: [],
+        batchItems: [],
+        activeBatchItemId: null,
+        isLoadingMedia: false,
+        loadProgressText: null,
+        loadError: null,
+        adjustments: nextAdj,
+        transform: freshTransform,
+        activeLut: null,
+        compareLut: null,
+        cgpDocument: null,
+        activeRecommendationId: null,
+        activeBuiltInPresetId: null,
+        compareRecommendationId: null,
+        compareMode: 'none',
+        inputColorSpaceOverride: null,
+        recommendationThumbs: {},
+        parseWarnings: [],
+        zoom: 1,
+        panX: 0,
+        panY: 0,
+        eyedropperActive: false,
+        restoredFromDraft: false,
+        history: [makeHistoryEntry(`导入视频 ${file.name}`, nextAdj, freshTransform)],
+        historyIndex: 0,
+      });
+
+      releaseDecodedMedia(prevPhoto);
+      releaseDecodedVideo(prevVideo);
+      const profileNote =
+        decoded.metadata.detectedProfile !== 'standard'
+          ? ` · 已启用 ${decoded.metadata.colorSpaceLabel} IDT`
+          : '';
+      get().pushToast(
+        'success',
+        `已加载视频 ${file.name}（${decoded.originalWidth}×${decoded.originalHeight} · ${Math.round(decoded.fps)}fps · ${decoded.durationSec.toFixed(1)}s${profileNote}）`,
+      );
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '导入视频失败';
+      set({ isLoadingMedia: false, loadProgressText: null, loadError: message });
+      get().pushToast('error', message);
+    }
+  },
+
+  extractKeyframesForActiveVideo: async (count = 4) => {
+    const vm = get().videoMedia;
+    if (!vm) return [];
+    const frames = await extractVideoKeyframes(vm.objectUrl, vm.durationSec, { count });
+    set({ videoKeyframes: frames });
+    return frames;
+  },
+
+  addCurrentVideoKeyframe: () => {
+    const vm = get().videoMedia;
+    if (!vm) return;
+    const kf = captureManualKeyframe(vm.videoElement);
+    set((s) => ({
+      videoKeyframes: [...s.videoKeyframes, kf].sort((a, b) => a.timestampSec - b.timestampSec).slice(0, 9),
+    }));
+    get().pushToast('success', `已添加关键帧 ${kf.label}`);
+  },
+
+  removeVideoKeyframe: (id: string) => {
+    set((s) => ({
+      videoKeyframes: s.videoKeyframes.filter((k) => k.id !== id),
+    }));
+  },
+
+  setInputProfile: (profile: InputColorProfile) => {
+    set((s) => ({
+      adjustments: { ...s.adjustments, input_profile: profile },
+    }));
+    get().commitHistory(`输入色彩配置：${profile}`);
+    scheduleDraftSave(get);
+  },
+
   importFiles: async (files: File[]) => {
     if (!files || files.length === 0) return;
     if (files.length === 1) {
-      // Single file import keeps exact single-photo experience unless user explicitly adds to batch
+      // Single file import routes video to importVideoFile and photo to single-photo mode
       const prevItems = get().batchItems;
       for (const item of prevItems) revokeBatchThumb(item);
       set({ batchItems: [], activeBatchItemId: null });
@@ -547,16 +667,24 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       return;
     }
 
-    // Multiple files: create a fresh batch queue and open the first photo
+    // If any video file was selected alongside others, prioritize opening the video directly or filter photo batch
+    const photoFiles = files.filter((f) => !isVideoFile(f.name, f.type));
+    if (photoFiles.length === 0) {
+      await get().importVideoFile(files[0]);
+      return;
+    }
+
+    // Multiple photos: create a fresh batch queue and open the first photo
     const prevItems = get().batchItems;
     for (const item of prevItems) revokeBatchThumb(item);
+    releaseDecodedVideo(get().videoMedia);
 
-    const hadNoMedia = !get().media;
+    const hadNoMedia = !get().media && !get().videoMedia;
     const baseAdj = hadNoMedia ? cloneAdjustments(get().adjustments) : createDefaultAdjustments();
-    const items = files.map((file, idx) =>
+    const items = photoFiles.map((file, idx) =>
       makeBatchItem(file, idx === 0 ? baseAdj : createDefaultAdjustments()),
     );
-    set({ batchItems: items, activeBatchItemId: null });
+    set({ batchItems: items, activeBatchItemId: null, videoMedia: null, videoKeyframes: [] });
     await get().selectBatchItem(items[0].id);
     get().pushToast(
       'success',
@@ -1039,12 +1167,17 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   },
 
   applyBuiltInStylePreset: async (presetId) => {
-    // Clicking the currently active preset again toggles back to the original ungraded photo
+    const preservedProfile = get().adjustments.input_profile;
+    // Clicking the currently active preset again toggles back to the original ungraded state
     if (get().activeBuiltInPresetId === presetId) {
+      const base = createDefaultAdjustments();
+      if (get().videoMedia && preservedProfile !== 'standard') {
+        base.input_profile = preservedProfile;
+      }
       set({
         activeBuiltInPresetId: null,
         activeRecommendationId: null,
-        adjustments: createDefaultAdjustments(),
+        adjustments: base,
         activeLut: null,
       });
       get().commitHistory('取消风格预设（恢复原图）');
@@ -1056,6 +1189,9 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     if (!preset) return;
 
     const nextAdj = cloneAdjustments(preset.adjustments);
+    if (nextAdj.input_profile === 'standard' && preservedProfile !== 'standard') {
+      nextAdj.input_profile = preservedProfile;
+    }
     const lut = nextAdj.lut ? await lutRegistry.ensureLoaded(nextAdj.lut.id) : null;
 
     set({

@@ -69,6 +69,7 @@ export const StudioApp: React.FC = () => {
   const bootstrap = useStudioStore((s) => s.bootstrap);
   const importFiles = useStudioStore((s) => s.importFiles);
   const media = useStudioStore((s) => s.media);
+  const videoMedia = useStudioStore((s) => s.videoMedia);
   const batchItems = useStudioStore((s) => s.batchItems);
   const activeBatchItemId = useStudioStore((s) => s.activeBatchItemId);
   const selectBatchItem = useStudioStore((s) => s.selectBatchItem);
@@ -177,12 +178,12 @@ export const StudioApp: React.FC = () => {
       className="flex h-[100dvh] w-full flex-col overflow-hidden bg-[#0b0c10] text-zinc-100"
       data-testid="studio-app"
     >
-      {/* Hidden File Picker (supports multi-select batch + JPEG, PNG, WebP, HEIC/HEIF, real LibRaw WASM RAW/ProRAW) */}
+      {/* Hidden File Picker (supports photos, RAW/ProRAW, multi-select batch, and MP4/MOV/WebM videos) */}
       <input
         ref={fileInputRef}
         type="file"
         multiple
-        accept="image/jpeg,image/png,image/webp,image/heic,image/heif,image/x-adobe-dng,.jpg,.jpeg,.png,.webp,.heic,.heif,.dng,.arw,.cr2,.cr3,.nef,.nrw,.raf,.rw2,.orf,.pef,.srw"
+        accept="image/jpeg,image/png,image/webp,image/heic,image/heif,image/x-adobe-dng,video/mp4,video/quicktime,video/webm,.jpg,.jpeg,.png,.webp,.heic,.heif,.dng,.arw,.cr2,.cr3,.nef,.nrw,.raf,.rw2,.orf,.pef,.srw,.mp4,.mov,.m4v,.webm"
         onChange={handleFileChange}
         className="hidden"
         data-testid="file-import-input"
@@ -212,13 +213,19 @@ export const StudioApp: React.FC = () => {
                 ColorStudio
               </span>
               <span className="hidden shrink-0 whitespace-nowrap rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-300 sm:inline">
-                CGP 1.1
+                CGP 1.2
               </span>
             </div>
             {media && (
               <p className="max-w-[90px] truncate font-mono text-[10px] text-zinc-400 sm:max-w-none sm:text-zinc-500">
                 {media.metadata.fileName} · {media.originalWidth}×{media.originalHeight} ·{' '}
                 {media.metadata.colorSpace.toUpperCase()}
+              </p>
+            )}
+            {videoMedia && (
+              <p className="max-w-[95px] truncate font-mono text-[10px] text-amber-300/80 sm:max-w-none">
+                {videoMedia.metadata.fileName} · {videoMedia.originalWidth}×{videoMedia.originalHeight} ·{' '}
+                {Math.round(videoMedia.fps)}fps · {videoMedia.durationSec.toFixed(1)}s
               </p>
             )}
           </div>
@@ -304,7 +311,7 @@ export const StudioApp: React.FC = () => {
 
           <button
             type="button"
-            disabled={!media}
+            disabled={!media && !videoMedia}
             onClick={() => setActiveModal('export')}
             className="flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-xl bg-amber-500 px-2.5 text-xs font-semibold text-black shadow-md shadow-amber-500/20 hover:bg-amber-400 disabled:opacity-40 sm:h-9 sm:gap-1.5 sm:px-3"
             data-testid="btn-open-export"

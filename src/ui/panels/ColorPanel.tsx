@@ -1,5 +1,6 @@
 import React from 'react';
-import { AlertTriangle, Pipette, RotateCcw } from 'lucide-react';
+import { AlertTriangle, Film, Pipette, RotateCcw } from 'lucide-react';
+import { getLogProfileMeta, INPUT_COLOR_PROFILES } from '../../core/color/logProfiles';
 import { SoftProofMode } from '../../core/engine/RenderBackend';
 import { useStudioStore } from '../../store/useStudioStore';
 import { StudioSlider } from '../components/StudioSlider';
@@ -13,15 +14,20 @@ const SOFT_PROOF_OPTIONS: Array<{ id: SoftProofMode; label: string }> = [
 
 export const ColorPanel: React.FC = () => {
   const color = useStudioStore((s) => s.adjustments.color);
+  const inputProfile = useStudioStore((s) => s.adjustments.input_profile);
+  const videoMedia = useStudioStore((s) => s.videoMedia);
   const eyedropperActive = useStudioStore((s) => s.eyedropperActive);
   const softProof = useStudioStore((s) => s.softProof);
   const showGamutWarning = useStudioStore((s) => s.showGamutWarning);
   const setColorParam = useStudioStore((s) => s.setColorParam);
+  const setInputProfile = useStudioStore((s) => s.setInputProfile);
   const setEyedropperActive = useStudioStore((s) => s.setEyedropperActive);
   const setSoftProof = useStudioStore((s) => s.setSoftProof);
   const toggleGamutWarning = useStudioStore((s) => s.toggleGamutWarning);
   const commitHistory = useStudioStore((s) => s.commitHistory);
   const setIsInteracting = useStudioStore((s) => s.setIsInteracting);
+
+  const activeProfileMeta = getLogProfileMeta(inputProfile);
 
   const resetColor = () => {
     setColorParam('temperature', 0);
@@ -32,7 +38,7 @@ export const ColorPanel: React.FC = () => {
   };
 
   return (
-    <div className="space-y-2" data-testid="panel-color">
+    <div className="space-y-2.5" data-testid="panel-color">
       <div className="flex items-center justify-between">
         <span className="text-[11px] font-semibold tracking-wider text-zinc-400 uppercase">
           白平衡与感知色彩（OKLab）
@@ -59,6 +65,46 @@ export const ColorPanel: React.FC = () => {
             <RotateCcw className="h-3 w-3" />
           </button>
         </div>
+      </div>
+
+      {/* Camera Log / HDR Input Device Transform (IDT) */}
+      <div className="rounded-xl border border-white/10 bg-white/[0.025] p-2.5 space-y-2">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-1.5">
+            <Film className="h-3.5 w-3.5 text-amber-400" />
+            <span className="text-[11px] font-medium text-zinc-200">
+              相机 Log / HDR 输入转换（IDT）
+            </span>
+          </div>
+          {videoMedia && (
+            <span className="font-mono text-[10px] text-amber-300/90">
+              {activeProfileMeta.gamutLabel}
+            </span>
+          )}
+        </div>
+        <div className="grid grid-cols-4 gap-1">
+          {INPUT_COLOR_PROFILES.map((p) => (
+            <button
+              key={p.id}
+              type="button"
+              onClick={() => setInputProfile(p.id)}
+              title={p.description}
+              className={`rounded-lg border px-1 py-1 text-[10px] font-medium transition-colors ${
+                inputProfile === p.id
+                  ? 'border-amber-400 bg-amber-500/15 text-amber-200'
+                  : 'border-white/10 bg-white/[0.03] text-zinc-400 hover:text-zinc-200'
+              }`}
+              data-testid={`input-profile-${p.id}`}
+            >
+              {p.shortLabel}
+            </button>
+          ))}
+        </div>
+        {activeProfileMeta.honestNotice && (
+          <p className="rounded-lg bg-amber-500/10 px-2 py-1 text-[10px] leading-relaxed text-amber-200/90">
+            {activeProfileMeta.honestNotice}
+          </p>
+        )}
       </div>
 
       <StudioSlider
@@ -103,7 +149,7 @@ export const ColorPanel: React.FC = () => {
       />
 
       {/* Soft Proofing & Out-of-Gamut Warning */}
-      <div className="mt-3 rounded-xl border border-white/10 bg-white/[0.025] p-2.5 space-y-2">
+      <div className="mt-2 rounded-xl border border-white/10 bg-white/[0.025] p-2.5 space-y-2">
         <div className="flex items-center justify-between">
           <span className="text-[11px] font-medium text-zinc-300">目标色域软打样（Soft Proofing）</span>
           {softProof !== 'off' && (

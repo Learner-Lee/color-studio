@@ -1,14 +1,16 @@
 import React from 'react';
-import { Cpu, ShieldCheck, Info, X, Palette } from 'lucide-react';
+import { Cpu, Film, ShieldCheck, Info, X, Palette } from 'lucide-react';
 import { PreferredRenderBackend, WorkingColorSpace } from '../../core/engine/RenderBackend';
 import { useStudioStore } from '../../store/useStudioStore';
 
 export const DiagnosticsModal: React.FC = () => {
   const capabilities = useStudioStore((s) => s.capabilities);
+  const videoCapabilities = useStudioStore((s) => s.videoCapabilities);
   const preferredBackend = useStudioStore((s) => s.preferredBackend);
   const backendFallbackReason = useStudioStore((s) => s.backendFallbackReason);
   const inputColorSpaceOverride = useStudioStore((s) => s.inputColorSpaceOverride);
   const media = useStudioStore((s) => s.media);
+  const videoMedia = useStudioStore((s) => s.videoMedia);
   const setActiveModal = useStudioStore((s) => s.setActiveModal);
   const setPreferredBackend = useStudioStore((s) => s.setPreferredBackend);
   const setInputColorSpaceOverride = useStudioStore((s) => s.setInputColorSpaceOverride);
@@ -139,6 +141,80 @@ export const DiagnosticsModal: React.FC = () => {
               自动依据 EXIF / ICC 解析输入色域并转入线性光工作空间；若遇到未内嵌 ICC 标签的 Adobe RGB 相机直出照片，可在此手动指定。
             </p>
           </div>
+
+          {/* Local Video Capabilities (Phase 3) */}
+          <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3 space-y-1">
+            <div className="mb-1.5 flex items-center gap-1.5 font-semibold text-zinc-200">
+              <Film className="h-3.5 w-3.5 text-sky-400" />
+              <span>本地视频编解码能力（无 SharedArrayBuffer 依赖）</span>
+            </div>
+            <div className="flex justify-between text-zinc-400">
+              <span>H.264 / HEVC 硬件解码</span>
+              <span className="font-mono text-zinc-200">
+                {videoCapabilities.canPlayH264 ? 'H.264 ✓' : 'H.264 ✗'} ·{' '}
+                {videoCapabilities.canPlayHevc ? 'HEVC ✓' : 'HEVC 受限'}
+              </span>
+            </div>
+            <div className="flex justify-between text-zinc-400">
+              <span>WebCodecs 逐帧编码 / 解码</span>
+              <span className="font-mono text-zinc-200">
+                {videoCapabilities.hasWebCodecsVideoEncoder ? 'Encoder ✓' : 'Encoder ✗'} /{' '}
+                {videoCapabilities.hasWebCodecsVideoDecoder ? 'Decoder ✓' : 'Decoder ✗'}
+              </span>
+            </div>
+            <div className="flex justify-between text-zinc-400">
+              <span>视频导出路径</span>
+              <span className="font-mono text-sky-300">{videoCapabilities.preferredExportEngine}</span>
+            </div>
+          </div>
+
+          {/* Current Video Stream Metadata */}
+          {videoMedia && (
+            <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3 space-y-1">
+              <div className="mb-1.5 font-semibold text-zinc-200">当前视频流元信息</div>
+              <div className="flex justify-between text-zinc-400">
+                <span>文件名</span>
+                <span className="max-w-[65%] truncate font-mono text-zinc-200">
+                  {videoMedia.metadata.fileName}
+                </span>
+              </div>
+              <div className="flex justify-between text-zinc-400">
+                <span>分辨率 / 帧率 / 时长</span>
+                <span className="font-mono text-zinc-200">
+                  {videoMedia.originalWidth}×{videoMedia.originalHeight} · {Math.round(videoMedia.fps)}fps ·{' '}
+                  {videoMedia.durationSec.toFixed(1)}s
+                </span>
+              </div>
+              <div className="flex justify-between text-zinc-400">
+                <span>容器 / 视频编码</span>
+                <span className="font-mono text-zinc-200">
+                  {videoMedia.metadata.container.toUpperCase()} / {videoMedia.metadata.videoCodec}
+                </span>
+              </div>
+              <div className="flex justify-between text-zinc-400">
+                <span>色彩配置 / Log 检测</span>
+                <span className="font-mono text-amber-300">{videoMedia.metadata.colorSpaceLabel}</span>
+              </div>
+              <div className="flex justify-between text-zinc-400">
+                <span>原音轨</span>
+                <span className="font-mono text-zinc-200">
+                  {videoMedia.metadata.hasAudio
+                    ? `${videoMedia.metadata.audioCodec ?? '音频'} (${videoMedia.metadata.audioPassthroughSupported ? '支持 MP4 无损直通' : '受限'})`
+                    : '无音轨'}
+                </span>
+              </div>
+              {videoMedia.metadata.notices.length > 0 && (
+                <div className="mt-2 space-y-1 rounded-lg bg-amber-500/10 p-2 text-[11px] text-amber-200">
+                  {videoMedia.metadata.notices.map((n, i) => (
+                    <div key={i} className="flex gap-1.5">
+                      <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                      <span>{n}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Current Media Metadata */}
           {meta && (

@@ -1,14 +1,17 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Camera,
   Check,
   ClipboardPaste,
   Copy,
   Download,
   FileJson,
+  Film,
   Image as ImageIcon,
   Share2,
   Sparkles,
+  Trash2,
   Upload,
   X,
 } from 'lucide-react';
@@ -26,6 +29,7 @@ import {
   generateBeforeAfterCollage,
   shareOrDownloadFile,
 } from '../../core/media/aiHandoff';
+import { buildVideoContactSheet } from '../../core/media/videoKeyframes';
 import { useStudioStore } from '../../store/useStudioStore';
 
 const MODES: Array<{ id: AiPromptMode; label: string; desc: string }> = [
@@ -44,18 +48,48 @@ export const AiWorkflowModal: React.FC = () => {
   const [importError, setImportError] = useState<string | null>(null);
   const [copiedPrompt, setCopiedPrompt] = useState(false);
   const [generatingImg, setGeneratingImg] = useState(false);
+  const [extractingFrames, setExtractingFrames] = useState(false);
+  const [crossShotConsistency, setCrossShotConsistency] = useState(true);
+  const [sheetPreviewUrl, setSheetPreviewUrl] = useState<string | null>(null);
 
   const jsonFileRef = useRef<HTMLInputElement | null>(null);
 
   const media = useStudioStore((s) => s.media);
+  const videoMedia = useStudioStore((s) => s.videoMedia);
+  const videoKeyframes = useStudioStore((s) => s.videoKeyframes);
   const adjustments = useStudioStore((s) => s.adjustments);
   const transform = useStudioStore((s) => s.transform);
   const activeLut = useStudioStore((s) => s.activeLut);
   const setActiveModal = useStudioStore((s) => s.setActiveModal);
   const importCgpText = useStudioStore((s) => s.importCgpText);
+  const extractKeyframesForActiveVideo = useStudioStore((s) => s.extractKeyframesForActiveVideo);
+  const addCurrentVideoKeyframe = useStudioStore((s) => s.addCurrentVideoKeyframe);
+  const removeVideoKeyframe = useStudioStore((s) => s.removeVideoKeyframe);
   const pushToast = useStudioStore((s) => s.pushToast);
 
   const promptText = useMemo(() => {
+    if (videoMedia) {
+      const vm = videoMedia.metadata;
+      return buildAiPrompt({
+        mode,
+        styleRequest,
+        refineRequest,
+        currentAdjustments: adjustments,
+        crossShotConsistency,
+        sourceContext: {
+          media_type: 'video',
+          color_space: vm.colorSpaceLabel,
+          width: videoMedia.originalWidth,
+          height: videoMedia.originalHeight,
+          duration_sec: videoMedia.durationSec,
+          fps: videoMedia.fps,
+          video_codec: vm.videoCodec,
+          audio_codec: vm.audioCodec ?? undefined,
+          input_profile: adjustments.input_profile,
+          keyframe_count: videoKeyframes.length || 4,
+        },
+      });
+    }
     const meta = media?.metadata;
     return buildAiPrompt({
       mode,
@@ -74,7 +108,7 @@ export const AiWorkflowModal: React.FC = () => {
           }
         : undefined,
     });
-  }, [mode, styleRequest, refineRequest, adjustments, media]);
+  }, [mode, styleRequest, refineRequest, adjustments, media, videoMedia, videoKeyframes.length, crossShotConsistency]);
 
   const sparseExportJson = useMemo(() => {
     return JSON.stringify(
@@ -100,7 +134,53 @@ export const AiWorkflowModal: React.FC = () => {
     }
   };
 
+  const handleExtractVideoFrames = async (count: number) => {
+    if (!videoMedia) return;
+    setExtractingFrames(true);
+    try {
+      const frames = await extractKeyframesForActiveVideo(count);
+      setSheetPreviewUrl(null);
+      pushToast('success', `已本地均匀抽取 ${frames.length} 张视频关键帧`);
+    } catch (err) {
+      pushToast('error', err instanceof Error ? err.message : '抽取视频关键帧失败');
+    } finally {
+      setExtractingFrames(false);
+    }
+  };
+
+  const handleBuildContactSheet = async () => {
+    if (!videoMedia) return;
+    setGeneratingImg(true);
+    try {
+      const frames =
+        videoKeyframes.length > 0 ? videoKeyframes : await extractKeyframesForActiveVideo(4);
+      const sheet = await buildVideoContactSheet(frames, {
+        fileName: videoMedia.metadata.fileName,
+        profileLabel: videoMedia.metadata.colorSpaceLabel,
+      });
+      setSheetPreviewUrl(sheet.dataUrl);
+      const action = await shareOrDownloadFile(sheet.file, {
+        preferShare: true,
+        title: 'AI 视频关键帧 Contact Sheet 拼图',
+      });
+      pushToast(
+        'success',
+        action === 'shared'
+          ? '已唤起系统分享面板，可将关键帧拼图发给 Gemini / ChatGPT'
+          : `已生成并保存关键帧拼图：${sheet.file.name}（${sheet.width}×${sheet.height}）`,
+      );
+    } catch (err) {
+      pushToast('error', err instanceof Error ? err.message : '生成关键帧拼图失败');
+    } finally {
+      setGeneratingImg(false);
+    }
+  };
+
   const handlePrepareAnalysisImage = async () => {
+    if (videoMedia) {
+      await handleBuildContactSheet();
+      return;
+    }
     if (!media) return;
     setGeneratingImg(true);
     try {
@@ -158,10 +238,10 @@ export const AiWorkflowModal: React.FC = () => {
 
   const handleDownloadJson = () => {
     const blob = new Blob([sparseExportJson], { type: 'application/json' });
-    const base = (media?.metadata.fileName || 'recipe').replace(/\.[^.]+$/, '');
-    const file = new File([blob], `${base}_cgp_v1.json`, { type: 'application/json' });
+    const base = (media?.metadata.fileName || videoMedia?.metadata.fileName || 'recipe').replace(/\.[^.]+$/, '');
+    const file = new File([blob], `${base}_cgp_v1.2.json`, { type: 'application/json' });
     void shareOrDownloadFile(file, { preferShare: false });
-    pushToast('success', '已导出稀疏 CGP v1.0 参数 JSON');
+    pushToast('success', '已导出稀疏 CGP v1.2 参数 JSON');
   };
 
   return (
@@ -178,7 +258,9 @@ export const AiWorkflowModal: React.FC = () => {
         <div className="flex items-center justify-between border-b border-white/10 px-4 py-3">
           <div className="flex items-center gap-2">
             <Sparkles className="h-4 w-4 text-amber-400" />
-            <h2 className="text-sm font-semibold text-white">AI 调色协议工作流（CGP v1.0）</h2>
+            <h2 className="text-sm font-semibold text-white">
+              {videoMedia ? 'AI 视频关键帧调色工作流（CGP v1.2）' : 'AI 调色协议工作流（CGP v1.2）'}
+            </h2>
           </div>
           <button
             type="button"
@@ -304,7 +386,96 @@ export const AiWorkflowModal: React.FC = () => {
                 </div>
               )}
 
-              {/* Action Buttons: Copy Prompt + Prepare Lightweight AI Image */}
+              {/* Video Keyframe Extraction & Contact Sheet Builder (shown when video is active) */}
+              {videoMedia && (
+                <div
+                  className="space-y-2.5 rounded-xl border border-sky-400/25 bg-sky-500/10 p-3"
+                  data-testid="video-keyframe-panel"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-sky-200">
+                      <Film className="h-4 w-4 text-sky-400" />
+                      <span>视频关键帧抽取与 Contact Sheet 拼图</span>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        disabled={extractingFrames}
+                        onClick={() => void handleExtractVideoFrames(4)}
+                        className="rounded-lg border border-sky-400/35 bg-sky-500/20 px-2 py-1 text-[11px] font-medium text-sky-100 hover:bg-sky-500/30 disabled:opacity-40"
+                        data-testid="btn-extract-4-keyframes"
+                      >
+                        均匀抽 4 帧
+                      </button>
+                      <button
+                        type="button"
+                        disabled={extractingFrames}
+                        onClick={() => void handleExtractVideoFrames(6)}
+                        className="rounded-lg border border-sky-400/35 bg-sky-500/20 px-2 py-1 text-[11px] font-medium text-sky-100 hover:bg-sky-500/30 disabled:opacity-40"
+                        data-testid="btn-extract-6-keyframes"
+                      >
+                        均匀抽 6 帧
+                      </button>
+                      <button
+                        type="button"
+                        onClick={addCurrentVideoKeyframe}
+                        className="flex items-center gap-1 rounded-lg border border-white/15 bg-white/10 px-2 py-1 text-[11px] text-zinc-100 hover:bg-white/15"
+                        data-testid="btn-add-current-keyframe"
+                      >
+                        <Camera className="h-3 w-3" />
+                        <span>+ 当前帧</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <label className="flex items-center gap-2 text-[11px] text-sky-100/90">
+                    <input
+                      type="checkbox"
+                      checked={crossShotConsistency}
+                      onChange={(e) => setCrossShotConsistency(e.target.checked)}
+                      className="h-3.5 w-3.5 accent-amber-500"
+                    />
+                    <span>跨镜头色彩一致性优先（避免多场景视频亮度/色调闪烁）</span>
+                  </label>
+
+                  {videoKeyframes.length > 0 && (
+                    <div className="studio-scroll-none flex gap-2 overflow-x-auto pb-1" data-testid="video-keyframes-strip">
+                      {videoKeyframes.map((kf, idx) => (
+                        <div
+                          key={kf.id}
+                          className="relative w-24 shrink-0 overflow-hidden rounded-lg border border-white/15 bg-black/50"
+                        >
+                          <img src={kf.dataUrl} alt={kf.label} className="aspect-video w-full object-cover" />
+                          <span className="absolute bottom-0.5 left-1 rounded bg-black/75 px-1 font-mono text-[9px] text-amber-300">
+                            #{idx + 1} {kf.label}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => removeVideoKeyframe(kf.id)}
+                            className="absolute top-0.5 right-0.5 rounded bg-black/75 p-0.5 text-zinc-300 hover:text-red-300"
+                            title="移除此关键帧"
+                          >
+                            <Trash2 className="h-2.5 w-2.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {sheetPreviewUrl && (
+                    <div className="overflow-hidden rounded-lg border border-white/15 bg-black/50">
+                      <img
+                        src={sheetPreviewUrl}
+                        alt="视频关键帧 Contact Sheet 预览"
+                        className="max-h-40 w-full object-contain"
+                        data-testid="contact-sheet-preview"
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Action Buttons: Copy Prompt + Prepare Lightweight AI Image / Contact Sheet */}
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 <button
                   type="button"
@@ -318,12 +489,14 @@ export const AiWorkflowModal: React.FC = () => {
 
                 <button
                   type="button"
-                  disabled={!media || generatingImg}
+                  disabled={(!media && !videoMedia) || generatingImg || extractingFrames}
                   onClick={() => void handlePrepareAnalysisImage()}
                   className="flex items-center justify-center gap-2 rounded-xl border border-white/15 bg-white/5 px-4 py-2.5 text-xs font-semibold text-zinc-100 hover:bg-white/10 disabled:opacity-50"
-                  data-testid="btn-prepare-ai-image"
+                  data-testid={videoMedia ? 'btn-build-contact-sheet' : 'btn-prepare-ai-image'}
                 >
-                  {mode === 'iterative_refine' ? (
+                  {videoMedia ? (
+                    <Film className="h-4 w-4 text-sky-400" />
+                  ) : mode === 'iterative_refine' ? (
                     <Share2 className="h-4 w-4 text-sky-400" />
                   ) : (
                     <ImageIcon className="h-4 w-4 text-emerald-400" />
@@ -331,9 +504,11 @@ export const AiWorkflowModal: React.FC = () => {
                   <span>
                     {generatingImg
                       ? '正在生成...'
-                      : mode === 'iterative_refine'
-                        ? '生成/分享前后对比拼图'
-                        : '生成/分享轻量化分析图 (1280px)'}
+                      : videoMedia
+                        ? '生成/分享关键帧 Contact Sheet 拼图'
+                        : mode === 'iterative_refine'
+                          ? '生成/分享前后对比拼图'
+                          : '生成/分享轻量化分析图 (1280px)'}
                   </span>
                 </button>
               </div>
