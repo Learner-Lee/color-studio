@@ -149,7 +149,9 @@ function getSafeStorage(): Storage | null {
 
 export function saveEncryptedVault(record: EncryptedVaultRecord): void {
   const storage = getSafeStorage();
-  if (!storage) return;
+  if (!storage) {
+    throw new Error('当前浏览器环境限制本地存储（如隐私/无痕模式），无法保存加密密钥库，请使用内存会话模式');
+  }
   storage.setItem(VAULT_STORAGE_KEY, JSON.stringify(record));
 }
 

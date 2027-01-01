@@ -22,6 +22,8 @@ describe('IndexedDB Persistence & Zustand Studio Store Integration', () => {
   beforeEach(async () => {
     await clearAllLocalStorageData();
     useStudioStore.setState({
+      media: null,
+      videoMedia: null,
       adjustments: createDefaultAdjustments(),
       transform: createDefaultTransform(),
       cgpDocument: null,
@@ -259,5 +261,92 @@ describe('IndexedDB Persistence & Zustand Studio Store Integration', () => {
     expect(useStudioStore.getState().adjustments.input_profile).toBe('apple_log');
     expect(useStudioStore.getState().adjustments.light.highlights).toBe(0);
     useStudioStore.setState({ videoMedia: null });
+  });
+
+  it('manages Phase 4 BYOK provider sessions, encrypted vault lifecycle, chat undo, and quality auto-fix without leaking API keys', async () => {
+    const store = useStudioStore.getState();
+
+    // Per-provider in-memory API key isolation across Gemini / OpenAI / Anthropic switches
+    store.setAiProvider('gemini');
+    store.updateAiProviderConfig({ apiKey: 'AIzaSyTestSecretSessionKey111' });
+    store.setAiProvider('openai');
+    store.updateAiProviderConfig({
+      apiKey: 'sk-OpenAiSessionSecret222',
+      baseUrl: 'https://openrouter.ai/api/v1',
+      model: 'openai/gpt-4o-mini',
+    });
+    store.setAiProvider('gemini');
+    expect(useStudioStore.getState().aiProviderConfig.apiKey).toBe('AIzaSyTestSecretSessionKey111');
+    store.setAiProvider('openai');
+    expect(useStudioStore.getState().aiProviderConfig.apiKey).toBe('sk-OpenAiSessionSecret222');
+    expect(useStudioStore.getState().aiProviderConfig.baseUrl).toBe('https://openrouter.ai/api/v1');
+
+    // Encrypt keys to local vault, wipe memory, verify unlock rejects wrong pass & restores on right pass
+    const saved = await useStudioStore.getState().saveAiKeyToEncryptedVault('vault-pass-2027');
+    expect(saved).toBe(true);
+    expect(useStudioStore.getState().hasEncryptedAiVault).toBe(true);
+
+    // Simulate page reload lock state (memory cleared, vault still on disk)
+    useStudioStore.setState((s) => ({
+      aiProviderConfig: { ...s.aiProviderConfig, apiKey: '' },
+      aiProviderSecretsMap: { keys: {}, baseUrls: {}, models: {} },
+      aiVaultLocked: true,
+    }));
+    expect(await useStudioStore.getState().unlockAiKeyFromVault('wrong-pass')).toBe(false);
+    expect(useStudioStore.getState().aiProviderConfig.apiKey).toBe('');
+    expect(await useStudioStore.getState().unlockAiKeyFromVault('vault-pass-2027')).toBe(true);
+    expect(useStudioStore.getState().aiProviderConfig.apiKey).toBe('sk-OpenAiSessionSecret222');
+    expect(useStudioStore.getState().aiVaultLocked).toBe(false);
+
+    // Verify saved project/draft storage NEVER contains any API key
+    await saveActiveDraft({
+      fileName: 'privacy_check.jpg',
+      blob: new Blob([new Uint8Array([1, 2])], { type: 'image/jpeg' }),
+      adjustments: useStudioStore.getState().adjustments,
+      transform: useStudioStore.getState().transform,
+      cgpDocument: EXAMPLE_CGP_DOCUMENT,
+      activeRecommendationId: 'coastal_film',
+    });
+    const draft = await loadActiveDraft();
+    expect(JSON.stringify(draft)).not.toContain('sk-OpenAiSessionSecret222');
+    expect(JSON.stringify(draft)).not.toContain('AIzaSyTestSecretSessionKey111');
+
+    // Quality audit + local soft-fix + undo round-trip
+    useStudioStore.getState().setLightParam('exposure_ev', 3.0);
+    useStudioStore.getState().setColorParam('saturation', 85);
+    useStudioStore.getState().commitHistory('极端参数测试');
+    const report = useStudioStore.getState().runQualityAuditNow();
+    expect(report.grade).toBe('risk');
+    useStudioStore.getState().applyQualityAutoFix();
+    expect(useStudioStore.getState().adjustments.light.exposure_ev).toBeLessThanOrEqual(1.5);
+    expect(useStudioStore.getState().adjustments.color.saturation).toBeLessThanOrEqual(42);
+    useStudioStore.getState().undo();
+    expect(useStudioStore.getState().adjustments.light.exposure_ev).toBe(3.0);
+
+    // Conversational turn undo restores pre-turn adjustments snapshot
+    const preTurn = createDefaultAdjustments();
+    preTurn.color.temperature = -12;
+    const afterTurn = createDefaultAdjustments();
+    afterTurn.color.temperature = 28;
+    useStudioStore.setState({
+      adjustments: afterTurn,
+      aiChatHistory: [
+        {
+          id: 'turn_test_1',
+          role: 'assistant',
+          timestamp: Date.now(),
+          text: '已偏暖处理',
+          parsedDocument: EXAMPLE_CGP_DOCUMENT,
+          snapshotBefore: preTurn,
+        },
+      ],
+    });
+    useStudioStore.getState().undoChatTurn('turn_test_1');
+    expect(useStudioStore.getState().adjustments.color.temperature).toBe(-12);
+
+    // wipeAllLocalData completely wipes encrypted BYOK vault & in-memory keys too
+    await useStudioStore.getState().wipeAllLocalData();
+    expect(useStudioStore.getState().hasEncryptedAiVault).toBe(false);
+    expect(useStudioStore.getState().aiProviderConfig.apiKey).toBe('');
   });
 });

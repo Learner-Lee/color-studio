@@ -1296,4 +1296,408 @@ test.describe('AI Color Grading Studio — Real WebGL2 GPU & E2E Verification', 
     expect(externalRequests).toEqual([]);
     expect(uploadMethods).toEqual([]);
   });
+
+  test('Phase 4 BYOK multi-provider automation (Gemini/OpenAI/Claude), AES-GCM vault, privacy consent gate, zero EXIF/original leak, multi-turn chat undo, and quality audit auto-fix', async ({
+    page,
+  }, testInfo) => {
+    const isMobile = testInfo.project.name === 'mobile-viewport';
+    const interceptedByokCalls: Array<{
+      provider: string;
+      url: string;
+      headers: Record<string, string>;
+      body: Record<string, unknown>;
+    }> = [];
+    const unexpectedExternalRequests: string[] = [];
+
+    // Intercept mock Gemini, OpenAI, and Anthropic endpoints locally (zero real external traffic)
+    await page.route('https://generativelanguage.googleapis.com/**', async (route) => {
+      const req = route.request();
+      const body = JSON.parse(req.postData() || '{}') as Record<string, unknown>;
+      interceptedByokCalls.push({
+        provider: 'gemini',
+        url: req.url(),
+        headers: req.headers(),
+        body,
+      });
+
+      // Return 3 CGP v1.2 recommendations where primary intentionally has extreme clipped parameters
+      // to exercise automatic post-AI Quality Inspection & one-click local soft-fix!
+      const mockCgp = {
+        schema_version: '1.2.0',
+        pipeline_version: '3.0',
+        capability_profile: 'phase3-photo-video-v3',
+        analysis: {
+          scene: 'coastal portrait',
+          subject: 'traveler by sea',
+          lighting: 'bright afternoon',
+          exposure_assessment: 'balanced',
+          dynamic_range: 'high',
+          dominant_colors: ['blue', 'warm skin'],
+          skin_tone_present: true,
+          issues: ['slightly harsh sky'],
+          aesthetic_notes: 'film tone',
+        },
+        recommendations: [
+          {
+            id: 'overcooked_demo',
+            name: '高反差日光测试版',
+            recommended: true,
+            tags: ['主推'],
+            reason: '测试自动质检拦截过曝与色溢',
+            description: '刻意拉高曝光与饱和以验证质检',
+            cautions: ['注意高光溢出'],
+            intensity_default: 100,
+            adjustments: {
+              light: { exposure_ev: 3.1, highlights: 55, whites: 60 },
+              color: { saturation: 82, vibrance: 68, temperature: 55 },
+              hsl: { orange: { hue: -30, saturation: 42, lightness: 0 } },
+              curves: {
+                rgb: [
+                  [0, 0],
+                  [0.45, 0.85],
+                  [0.65, 0.25],
+                  [1, 1],
+                ],
+              },
+            },
+          },
+          {
+            id: 'clean_natural',
+            name: '自然通透版',
+            recommended: false,
+            tags: ['自然'],
+            reason: '温和通透',
+            description: '自然平衡',
+            cautions: [],
+            intensity_default: 90,
+            adjustments: {
+              light: { exposure_ev: 0.1, highlights: -18, shadows: 14 },
+              color: { vibrance: 12 },
+            },
+          },
+          {
+            id: 'soft_film',
+            name: '柔和胶片版',
+            recommended: false,
+            tags: ['胶片'],
+            reason: '柔和颗粒',
+            description: '温暖柔和',
+            cautions: [],
+            intensity_default: 85,
+            adjustments: {
+              light: { fade: 14, contrast: -8 },
+              color: { temperature: 10 },
+              details: { grain: 14 },
+            },
+          },
+        ],
+      };
+
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          candidates: [{ content: { parts: [{ text: JSON.stringify(mockCgp) }] } }],
+          usageMetadata: { promptTokenCount: 250, candidatesTokenCount: 180 },
+        }),
+      });
+    });
+
+    await page.route('https://api.openai.com/**', async (route) => {
+      const req = route.request();
+      const body = JSON.parse(req.postData() || '{}') as Record<string, unknown>;
+      interceptedByokCalls.push({
+        provider: 'openai',
+        url: req.url(),
+        headers: req.headers(),
+        body,
+      });
+      const mockRefCgp = {
+        schema_version: '1.2.0',
+        analysis: {
+          scene: 'reference matched coastal',
+          subject: 'matched palette',
+          lighting: 'warm dusk',
+          exposure_assessment: 'balanced',
+          dynamic_range: 'medium',
+          dominant_colors: ['amber', 'teal'],
+          skin_tone_present: false,
+          issues: [],
+          aesthetic_notes: 'matched to reference',
+        },
+        recommendations: [
+          {
+            id: 'ref_matched_teal_gold',
+            name: '参考图青金匹配',
+            recommended: true,
+            tags: ['参考图匹配'],
+            reason: '迁移参考图冷暖关系',
+            description: '阴影微青、高光暖金',
+            cautions: [],
+            intensity_default: 95,
+            adjustments: {
+              light: { contrast: 12, highlights: -16 },
+              color: { temperature: 14, vibrance: 16 },
+            },
+          },
+        ],
+      };
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          choices: [{ message: { content: JSON.stringify(mockRefCgp) } }],
+          usage: { prompt_tokens: 320, completion_tokens: 140 },
+        }),
+      });
+    });
+
+    await page.route('https://api.anthropic.com/**', async (route) => {
+      const req = route.request();
+      const body = JSON.parse(req.postData() || '{}') as Record<string, unknown>;
+      interceptedByokCalls.push({
+        provider: 'anthropic',
+        url: req.url(),
+        headers: req.headers(),
+        body,
+      });
+      const mockRefineCgp = {
+        schema_version: '1.2.0',
+        analysis: {
+          scene: 'refined look',
+          subject: 'refined',
+          lighting: 'soft',
+          exposure_assessment: 'balanced',
+          dynamic_range: 'high',
+          dominant_colors: ['warm'],
+          skin_tone_present: true,
+          issues: [],
+          aesthetic_notes: 'softer highlights',
+        },
+        recommendations: [
+          {
+            id: 'claude_refined_soft',
+            name: 'Claude 柔和微调版',
+            recommended: true,
+            tags: ['二次微调'],
+            reason: '按反馈柔和高光并偏暖',
+            description: '温和耐看',
+            cautions: [],
+            intensity_default: 90,
+            adjustments: {
+              light: { exposure_ev: -0.1, highlights: -32, shadows: 12 },
+              color: { temperature: 18, saturation: 6 },
+            },
+          },
+        ],
+      };
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          content: [{ type: 'text', text: JSON.stringify(mockRefineCgp) }],
+          usage: { input_tokens: 280, output_tokens: 120 },
+        }),
+      });
+    });
+
+    page.on('request', (req) => {
+      const url = req.url();
+      if (
+        !url.startsWith('http://127.0.0.1:4173') &&
+        !url.startsWith('http://localhost:4173') &&
+        !url.startsWith('data:') &&
+        !url.startsWith('blob:') &&
+        !url.startsWith('https://generativelanguage.googleapis.com/') &&
+        !url.startsWith('https://api.openai.com/') &&
+        !url.startsWith('https://api.anthropic.com/')
+      ) {
+        unexpectedExternalRequests.push(url);
+      }
+    });
+
+    await page.goto('/');
+    await page.waitForSelector('[data-testid="studio-app"]');
+
+    // 1) Synthesize a 1920x1280 JPEG carrying a fake APP1 EXIF/GPS marker payload to prove
+    //    that original high-res bytes & GPS metadata NEVER leave the browser!
+    const { highResBytes, refPhotoBytes } = await page.evaluate(async () => {
+      const makeJpegBytes = async (w: number, h: number, colorA: string, colorB: string) => {
+        const c = document.createElement('canvas');
+        c.width = w;
+        c.height = h;
+        const ctx = c.getContext('2d')!;
+        const g = ctx.createLinearGradient(0, 0, w, h);
+        g.addColorStop(0, colorA);
+        g.addColorStop(1, colorB);
+        ctx.fillStyle = g;
+        ctx.fillRect(0, 0, w, h);
+        const blob = await new Promise<Blob>((res) => c.toBlob((b) => res(b!), 'image/jpeg', 0.92));
+        return new Uint8Array(await blob.arrayBuffer());
+      };
+
+      const raw = await makeJpegBytes(1920, 1280, '#2a6cb8', '#e8a25d');
+      // Inject a synthetic JPEG COM segment (0xFF 0xFE) right after SOI (0xFF 0xD8) with fake GPS text
+      const markerText = new TextEncoder().encode('FAKE_GPS_SECRET_LAT_39_9042_LON_116_4074');
+      const segLen = markerText.length + 2;
+      const withSecret = new Uint8Array(raw.length + 2 + segLen);
+      withSecret[0] = raw[0]; // 0xFF
+      withSecret[1] = raw[1]; // 0xD8
+      withSecret[2] = 0xff;
+      withSecret[3] = 0xfe;
+      withSecret[4] = (segLen >> 8) & 0xff;
+      withSecret[5] = segLen & 0xff;
+      withSecret.set(markerText, 6);
+      withSecret.set(raw.subarray(2), 6 + markerText.length);
+
+      const refBytes = await makeJpegBytes(640, 480, '#123845', '#d98a3c');
+      return {
+        highResBytes: Array.from(withSecret),
+        refPhotoBytes: Array.from(refBytes),
+      };
+    });
+
+    // Import high-res photo with fake GPS metadata
+    await page.getByTestId('file-import-input').setInputFiles({
+      name: 'vacation_gps_1920x1280.jpg',
+      mimeType: 'image/jpeg',
+      buffer: Buffer.from(highResBytes),
+    });
+    await expect(page.getByTestId('grading-canvas')).toBeVisible();
+
+    // Open BYOK Direct tab from AiPanel
+    await page.getByTestId('btn-open-byok-modal').click();
+    await expect(page.getByTestId('byok-workspace')).toBeVisible();
+
+    // 2) Configure Gemini API key & verify real browser PBKDF2+AES-GCM vault encryption
+    await page.getByTestId('byok-api-key-input').fill('AIzaSyBrowserMockKey_998877');
+    await page.getByTestId('byok-vault-passphrase-input').fill('pass-4-e2e');
+    await page.getByTestId('btn-byok-vault-save').click();
+    await expect(page.getByText('已加密保存', { exact: true })).toBeVisible({ timeout: 5000 });
+
+    // Verify localStorage holds ONLY encrypted ciphertext and NEVER plaintext key
+    const storedVaultRaw = await page.evaluate(() =>
+      window.localStorage.getItem('ai_color_studio_byok_vault_v1'),
+    );
+    expect(storedVaultRaw).toBeTruthy();
+    expect(storedVaultRaw).not.toContain('AIzaSyBrowserMockKey_998877');
+
+    // 3) Trigger Gemini Smart Recommend -> Privacy Consent Gate MUST block until confirmed!
+    await page.getByTestId('btn-byok-send').click();
+    await expect(page.getByTestId('modal-ai-privacy-consent')).toBeVisible();
+    await expect(page.getByTestId('consent-endpoint-host')).toHaveText(
+      'generativelanguage.googleapis.com',
+    );
+    await expect(page.getByTestId('consent-attachments-list')).toContainText(/1280×85[34]/);
+    await expect(page.getByTestId('consent-attachments-list')).toContainText('EXIF/GPS 已剥离');
+
+    // Zero horizontal overflow on 390px mobile inside Consent Modal too!
+    const consentNoOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth + 1,
+    );
+    expect(consentNoOverflow).toBe(true);
+
+    // Crucial privacy invariant: ZERO requests sent before user clicks confirm!
+    expect(interceptedByokCalls).toHaveLength(0);
+
+    // Confirm and send to mock Gemini
+    await page.getByTestId('btn-consent-confirm').click();
+    await expect(page.getByTestId('modal-ai-privacy-consent')).toBeHidden({ timeout: 10000 });
+    expect(interceptedByokCalls).toHaveLength(1);
+
+    // Inspect intercepted Gemini payload: key in header only, JPEG stripped of GPS & downscaled!
+    const geminiCall = interceptedByokCalls[0];
+    expect(geminiCall.url).not.toContain('AIzaSyBrowserMockKey_998877');
+    expect(geminiCall.headers['x-goog-api-key']).toBe('AIzaSyBrowserMockKey_998877');
+    const gContents = geminiCall.body.contents as Array<{
+      parts: Array<{ inline_data?: { mime_type: string; data: string }; text?: string }>;
+    }>;
+    const inlineImg = gContents[0].parts.find((p) => p.inline_data)?.inline_data;
+    expect(inlineImg?.mime_type).toBe('image/jpeg');
+    const sentBytes = Buffer.from(inlineImg!.data, 'base64');
+    expect(sentBytes.toString('latin1')).not.toContain('FAKE_GPS_SECRET');
+    expect(sentBytes.length).toBeLessThan(highResBytes.length);
+
+    // 4) Post-AI Automatic Quality Inspection flags the intentionally extreme look -> one-click local auto-fix!
+    const modal = page.getByTestId('modal-ai-workflow');
+    await expect(modal.getByTestId('quality-audit-card')).toBeVisible();
+    await expect(modal.getByTestId('quality-audit-card')).toHaveAttribute('data-grade', 'risk');
+    await modal.getByTestId('btn-quality-autofix-local').click();
+    await expect(modal.getByTestId('quality-audit-card')).toHaveAttribute('data-grade', 'pass');
+
+    // 5) Reference Image Matching via OpenAI-compatible adapter + Multi-Turn Claude Chat + Undo (desktop-chrome)
+    if (!isMobile) {
+      // Ensure provider config section is expanded, switch to OpenAI & test reference match
+      if (!(await modal.getByTestId('byok-provider-openai').isVisible().catch(() => false))) {
+        await modal.getByTestId('btn-toggle-byok-config').click();
+      }
+      await modal.getByTestId('byok-provider-openai').click();
+      await modal.getByTestId('byok-api-key-input').fill('sk-OpenAiMockKey_554433');
+      await modal.getByTestId('btn-toggle-byok-config').click();
+
+      await modal.getByTestId('byok-mode-reference_match').click();
+      await modal.getByTestId('byok-reference-file-input').setInputFiles({
+        name: 'cinema_ref.jpg',
+        mimeType: 'image/jpeg',
+        buffer: Buffer.from(refPhotoBytes),
+      });
+      await expect(modal.getByTestId('byok-reference-preview')).toBeVisible();
+      await modal.getByTestId('btn-byok-send').click();
+      await expect(page.getByTestId('modal-ai-privacy-consent')).toBeVisible();
+      // Should display BOTH source preview AND reference photo preview
+      await expect(page.getByTestId('consent-attachments-list').locator('img')).toHaveCount(2);
+      await page.getByTestId('btn-consent-confirm').click();
+      await expect(page.getByTestId('modal-ai-privacy-consent')).toBeHidden({ timeout: 10000 });
+
+      const oaiCall = interceptedByokCalls[1];
+      expect(oaiCall.provider).toBe('openai');
+      expect(oaiCall.headers.authorization).toBe('Bearer sk-OpenAiMockKey_554433');
+
+      // Switch to Anthropic Claude & test Multi-Turn Conversational Refinement + Undo
+      await modal.getByTestId('btn-toggle-byok-config').click();
+      await modal.getByTestId('byok-provider-anthropic').click();
+      await modal.getByTestId('byok-api-key-input').fill('sk-ant-MockClaudeKey_112233');
+      await modal.getByTestId('btn-toggle-byok-config').click();
+
+      await modal.getByTestId('byok-mode-iterative_refine').click();
+      await modal.getByTestId('byok-refine-input').fill('高光再柔和一点，偏暖胶片感');
+      await modal.getByTestId('btn-byok-send').click();
+      await expect(page.getByTestId('modal-ai-privacy-consent')).toBeVisible();
+      await expect(page.getByTestId('consent-attachments-list')).toContainText('BEFORE | AFTER');
+      await page.getByTestId('btn-consent-confirm').click();
+      await expect(page.getByTestId('modal-ai-privacy-consent')).toBeHidden({ timeout: 10000 });
+
+      const claudeCall = interceptedByokCalls[2];
+      expect(claudeCall.provider).toBe('anthropic');
+      expect(claudeCall.headers['anthropic-dangerous-direct-browser-access']).toBe('true');
+      expect(claudeCall.headers['x-api-key']).toBe('sk-ant-MockClaudeKey_112233');
+
+      // Assistant turn renders in chat timeline with one-click Undo
+      await expect(modal.getByTestId('byok-chat-history')).toBeVisible();
+      await expect(modal.getByTestId('byok-chat-history')).toContainText('Claude 柔和微调版');
+      await modal.locator('[data-testid^="btn-undo-chat-turn-"]').last().click();
+    }
+
+    // 6) Clear all BYOK keys & encrypted vault, close modal, verify recommendations render & toggle off to original
+    const configOpen = await modal.getByTestId('btn-byok-clear-keys').isVisible().catch(() => false);
+    if (!configOpen) {
+      await modal.getByTestId('btn-toggle-byok-config').click();
+    }
+    await modal.getByTestId('btn-byok-clear-keys').click();
+    const vaultAfterClear = await page.evaluate(() =>
+      window.localStorage.getItem('ai_color_studio_byok_vault_v1'),
+    );
+    expect(vaultAfterClear).toBeNull();
+
+    await modal.getByLabel('关闭').click();
+
+    // Verify zero unexpected outbound calls occurred
+    expect(unexpectedExternalRequests).toEqual([]);
+
+    // Verify zero horizontal overflow on mobile/desktop after closing
+    const finalNoOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth + 1,
+    );
+    expect(finalNoOverflow).toBe(true);
+  });
 });

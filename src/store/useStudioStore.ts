@@ -1860,7 +1860,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       let quickHist = get().histogram;
       const curMedia = get().media;
       const curVideo = get().videoMedia;
-      if (curMedia) {
+      if (curMedia?.proxyCanvas) {
         quickHist =
           computeQuickHistogramForAdjustments(
             curMedia.proxyCanvas,
@@ -1870,7 +1870,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
             get().transform,
             lut,
           ) ?? quickHist;
-      } else if (curVideo) {
+      } else if (curVideo?.videoElement) {
         quickHist =
           computeQuickHistogramForAdjustments(
             curVideo.videoElement,
@@ -2071,7 +2071,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
     // Re-evaluate post-fix histogram if media is loaded
     let postHist = s.histogram;
-    if (s.media) {
+    if (s.media?.proxyCanvas) {
       postHist =
         computeQuickHistogramForAdjustments(
           s.media.proxyCanvas,

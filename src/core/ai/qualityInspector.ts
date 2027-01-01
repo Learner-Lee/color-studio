@@ -80,15 +80,24 @@ function regularizeCurve(points: CurvePoint[]): CurvePoint[] {
   for (let i = 0; i < sorted.length; i++) {
     const [x, rawY] = sorted[i];
     if (i === 0) {
-      out.push([Number(x.toFixed(3)), Number(clamp(rawY, 0, 0.25).toFixed(3))]);
+      out.push([Number(x.toFixed(3)), Number(clamp(rawY, 0, 0.18).toFixed(3))]);
+      continue;
+    }
+    if (i === sorted.length - 1) {
+      const prev = out[i - 1];
+      out.push([Number(x.toFixed(3)), Number(clamp(rawY, Math.max(prev[1], 0.85), 1).toFixed(3))]);
       continue;
     }
     const prev = out[i - 1];
     const dx = Math.max(0.02, x - prev[0]);
-    // Enforce monotonic non-decreasing and max local slope <= 2.2 to prevent solarization/banding
-    const maxY = Math.min(1, prev[1] + dx * 2.2);
-    const minY = Math.max(prev[1], prev[1] + dx * 0.2);
-    const safeY = clamp(rawY, minY, maxY);
+    // Keep anomalous curves close to identity diagonal (|y - x| <= 0.15) and strictly monotonic
+    const diagMin = Math.max(0, x - 0.15);
+    const diagMax = Math.min(1, x + 0.15);
+    const slopeMin = Math.max(prev[1], prev[1] + dx * 0.25);
+    const slopeMax = Math.min(1, prev[1] + dx * 1.85);
+    const low = Math.min(slopeMax, Math.max(diagMin, slopeMin));
+    const high = Math.max(low, Math.min(diagMax, slopeMax));
+    const safeY = clamp(rawY, low, high);
     out.push([Number(x.toFixed(3)), Number(safeY.toFixed(3))]);
   }
 
@@ -346,20 +355,34 @@ export function autoFixGradingQuality(
   }
 
   if (codes.has('highlight_clip')) {
-    if (fixed.light.exposure_ev > 0.2) {
-      fixed.light.exposure_ev = round1(Math.max(-0.5, fixed.light.exposure_ev - 0.35));
+    const severeHi = report.issues.some((i) => i.code === 'highlight_clip' && i.severity === 'error');
+    if (severeHi) {
+      fixed.light.exposure_ev = round1(Math.min(fixed.light.exposure_ev, 0.0));
+      fixed.light.highlights = Math.round(clamp(Math.min(fixed.light.highlights - 35, -28), -85, -20));
+      fixed.light.whites = Math.round(clamp(Math.min(fixed.light.whites - 30, -10), -70, -5));
+    } else {
+      if (fixed.light.exposure_ev > 0.2) {
+        fixed.light.exposure_ev = round1(Math.max(-0.5, fixed.light.exposure_ev - 0.35));
+      }
+      fixed.light.highlights = Math.round(clamp(fixed.light.highlights - 22, -85, 20));
+      fixed.light.whites = Math.round(clamp(fixed.light.whites - 18, -70, 25));
     }
-    fixed.light.highlights = Math.round(clamp(fixed.light.highlights - 22, -85, 20));
-    fixed.light.whites = Math.round(clamp(fixed.light.whites - 18, -70, 25));
-    changes.push('压低高光与白场以回收过曝细节');
+    changes.push('压低曝光、高光与白场以回收过曝细节');
   }
 
   if (codes.has('shadow_crush')) {
-    if (fixed.light.exposure_ev < -0.2) {
-      fixed.light.exposure_ev = round1(Math.min(0.5, fixed.light.exposure_ev + 0.3));
+    const severeSh = report.issues.some((i) => i.code === 'shadow_crush' && i.severity === 'error');
+    if (severeSh) {
+      fixed.light.exposure_ev = round1(Math.max(fixed.light.exposure_ev, -0.2));
+      fixed.light.shadows = Math.round(clamp(Math.max(fixed.light.shadows + 30, 20), 15, 85));
+      fixed.light.blacks = Math.round(clamp(Math.max(fixed.light.blacks + 20, 0), 0, 60));
+    } else {
+      if (fixed.light.exposure_ev < -0.2) {
+        fixed.light.exposure_ev = round1(Math.min(0.5, fixed.light.exposure_ev + 0.3));
+      }
+      fixed.light.shadows = Math.round(clamp(fixed.light.shadows + 24, -20, 85));
+      fixed.light.blacks = Math.round(clamp(fixed.light.blacks + 16, -25, 60));
     }
-    fixed.light.shadows = Math.round(clamp(fixed.light.shadows + 24, -20, 85));
-    fixed.light.blacks = Math.round(clamp(fixed.light.blacks + 16, -25, 60));
     changes.push('提亮阴影与黑位以找回暗部细节');
   }
 
