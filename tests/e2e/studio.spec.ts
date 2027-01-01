@@ -978,4 +978,322 @@ test.describe('AI Color Grading Studio — Real WebGL2 GPU & E2E Verification', 
 
     expect(externalRequests).toEqual([]);
   });
+
+  test('Phase 3 video engine: GPU Log/HDR IDT math parity, real MP4 import & playback, keyframe Contact Sheet AI workflow, WebCodecs MP4 export, and privacy audit', async ({
+    page,
+  }, testInfo) => {
+    const externalRequests: string[] = [];
+    const uploadMethods: string[] = [];
+    page.on('request', (req) => {
+      const url = req.url();
+      if (!url.startsWith('http://127.0.0.1:4173') && !url.startsWith('data:') && !url.startsWith('blob:')) {
+        externalRequests.push(url);
+      }
+      if (req.method() !== 'GET' && req.method() !== 'HEAD') {
+        uploadMethods.push(`${req.method()} ${url}`);
+      }
+    });
+
+    await page.goto('/');
+    await expect(page.getByTestId('empty-import-state')).toBeVisible();
+
+    // 1) Synthesize a 100% genuine H.264 MP4 video (with optional Opus/AAC audio track) locally in Chromium via WebCodecs + mp4-muxer
+    const syntheticMp4Info = await page.evaluate(async () => {
+      const api = window.__COLOR_STUDIO_ENGINE__!;
+      const w = 320;
+      const h = 180;
+      const fps = 24;
+      const totalFrames = 24; // 1.0 second clip
+
+      // Check GPU Log/HDR IDT accuracy against exact CPU reference math (on desktop)
+      const glCanvas = document.createElement('canvas');
+      glCanvas.width = 16;
+      glCanvas.height = 16;
+      const glBackend = new api.WebGL2Backend(glCanvas);
+      const patchCanvas = document.createElement('canvas');
+      patchCanvas.width = 16;
+      patchCanvas.height = 16;
+      const pCtx = patchCanvas.getContext('2d')!;
+      pCtx.fillStyle = 'rgb(125, 110, 95)';
+      pCtx.fillRect(0, 0, 16, 16);
+      glBackend.setSourceImage(patchCanvas, 16, 16, 'srgb');
+
+      const linearToSrgbByte = (lin: number) => {
+        const c = Math.max(0, Math.min(1, lin));
+        const s = c <= 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
+        return Math.round(Math.max(0, Math.min(1, s)) * 255);
+      };
+
+      const idtErrors: Record<string, number> = {};
+      for (const prof of ['rec709', 'apple_log', 's_log3', 'c_log3', 'd_log_m', 'hlg', 'pq'] as const) {
+        const adj = api.createDefaultAdjustments();
+        adj.input_profile = prof;
+        const px = glBackend.renderToPixels(adj, api.createDefaultTransform(), {
+          u0: 0,
+          v0: 0,
+          uSize: 1,
+          vSize: 1,
+          pixelWidth: 16,
+          pixelHeight: 16,
+          fullOutputWidth: 16,
+          fullOutputHeight: 16,
+        });
+        const [lr, lg, lb] = api.applyInputProfileIdtCpu(125 / 255, 110 / 255, 95 / 255, prof);
+        const expRgb = [linearToSrgbByte(lr), linearToSrgbByte(lg), linearToSrgbByte(lb)];
+        const o = (8 * 16 + 8) * 4;
+        idtErrors[prof] = Math.max(
+          Math.abs(px[o] - expRgb[0]),
+          Math.abs(px[o + 1] - expRgb[1]),
+          Math.abs(px[o + 2] - expRgb[2]),
+        );
+      }
+      glBackend.dispose();
+
+      // Probe whether AudioEncoder supports Opus/AAC so we can also embed a real audio track
+      let audioCodecKind: 'opus' | 'aac' | null = null;
+      let audioWebCodec = '';
+      if (typeof AudioEncoder !== 'undefined' && typeof AudioData !== 'undefined') {
+        for (const cand of [
+          { kind: 'opus' as const, codec: 'opus' },
+          { kind: 'aac' as const, codec: 'mp4a.40.2' },
+        ]) {
+          try {
+            const sup = await AudioEncoder.isConfigSupported({
+              codec: cand.codec,
+              sampleRate: 48000,
+              numberOfChannels: 1,
+              bitrate: 64000,
+            });
+            if (sup.supported) {
+              audioCodecKind = cand.kind;
+              audioWebCodec = cand.codec;
+              break;
+            }
+          } catch {
+            // ignore
+          }
+        }
+      }
+
+      const target = new api.Mp4ArrayBufferTarget();
+      const muxer = new api.Mp4Muxer({
+        target,
+        video: { codec: 'avc', width: w, height: h, frameRate: fps },
+        audio: audioCodecKind
+          ? { codec: audioCodecKind, sampleRate: 48000, numberOfChannels: 1 }
+          : undefined,
+        fastStart: 'in-memory',
+      });
+
+      const vEncoder = new VideoEncoder({
+        output: (chunk, meta) => muxer.addVideoChunk(chunk, meta),
+        error: (e) => {
+          throw e;
+        },
+      });
+      vEncoder.configure({
+        codec: 'avc1.42001f',
+        width: w,
+        height: h,
+        bitrate: 1_200_000,
+        framerate: fps,
+        avc: { format: 'avc' },
+      });
+
+      const fc = document.createElement('canvas');
+      fc.width = w;
+      fc.height = h;
+      const fctx = fc.getContext('2d')!;
+      const durUs = Math.round(1_000_000 / fps);
+
+      for (let i = 0; i < totalFrames; i++) {
+        const t = i / (totalFrames - 1);
+        // Strong saturated blue-to-amber scene so monochrome grading produces unmistakable pixel delta
+        const r = Math.round(30 + t * 180);
+        const g = Math.round(90 + Math.sin(t * Math.PI) * 50);
+        const b = Math.round(220 - t * 140);
+        fctx.fillStyle = `rgb(${r}, ${g}, ${b})`;
+        fctx.fillRect(0, 0, w, h);
+        fctx.fillStyle = '#ffffff';
+        fctx.fillRect(20 + i * 10, 70, 36, 36);
+
+        const frame = new VideoFrame(fc, { timestamp: i * durUs, duration: durUs });
+        vEncoder.encode(frame, { keyFrame: i === 0 });
+        frame.close();
+      }
+      await vEncoder.flush();
+      vEncoder.close();
+
+      if (audioCodecKind && typeof AudioEncoder !== 'undefined' && typeof AudioData !== 'undefined') {
+        const aEncoder = new AudioEncoder({
+          output: (chunk, meta) => muxer.addAudioChunk(chunk, meta),
+          error: (e) => {
+            throw e;
+          },
+        });
+        aEncoder.configure({
+          codec: audioWebCodec,
+          sampleRate: 48000,
+          numberOfChannels: 1,
+          bitrate: 64000,
+        });
+        // 1 second of quiet 440Hz sine wave in 20ms chunks (960 frames * 50)
+        const chunkSamples = 960;
+        for (let c = 0; c < 50; c++) {
+          const pcm = new Float32Array(chunkSamples);
+          for (let s = 0; s < chunkSamples; s++) {
+            pcm[s] = 0.08 * Math.sin((2 * Math.PI * 440 * (c * chunkSamples + s)) / 48000);
+          }
+          const ad = new AudioData({
+            format: 'f32',
+            sampleRate: 48000,
+            numberOfChannels: 1,
+            numberOfFrames: chunkSamples,
+            timestamp: c * 20_000,
+            data: pcm,
+          });
+          aEncoder.encode(ad);
+          ad.close();
+        }
+        await aEncoder.flush();
+        aEncoder.close();
+      }
+
+      muxer.finalize();
+      return {
+        idtErrors,
+        hasSyntheticAudio: Boolean(audioCodecKind),
+        bytes: Array.from(new Uint8Array(target.buffer)),
+      };
+    });
+
+    // Verify all 7 Log/HDR GPU IDT shaders match exact CPU color science math within <= 2/255
+    for (const err of Object.values(syntheticMp4Info.idtErrors)) {
+      expect(err).toBeLessThanOrEqual(2);
+    }
+
+    // 2) Import the real MP4 video via Studio file input
+    await page.getByTestId('file-import-input').setInputFiles({
+      name: 'sunset_clip_test.mp4',
+      mimeType: 'video/mp4',
+      buffer: Buffer.from(syntheticMp4Info.bytes),
+    });
+
+    await expect(page.getByTestId('grading-canvas')).toBeVisible();
+    await expect(page.getByTestId('video-playback-bar')).toBeVisible();
+    await expect(page.getByTestId('badge-video-mode')).toBeVisible();
+
+    // Verify zero horizontal overflow on both desktop & mobile 390px viewports
+    const noOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth + 1,
+    );
+    expect(noOverflow).toBe(true);
+
+    // Verify playback toggle + scrubbing + Log IDT switching
+    await page.getByTestId('btn-video-play').click();
+    await page.waitForTimeout(200);
+    await page.getByTestId('btn-video-play').click();
+
+    const isMobile = testInfo.project.name === 'mobile-viewport';
+    await page.getByTestId(isMobile ? 'mobile-tab-color' : 'desktop-tab-color').click();
+    await page.getByTestId('input-profile-apple_log').click();
+    await expect(page.getByTestId('badge-log-idt')).toContainText('Apple Log');
+    await page.getByTestId('input-profile-standard').click();
+
+    // Verify preset apply & toggle-back-to-original on video
+    if (isMobile) {
+      await page.getByTestId('mobile-tab-ai').click();
+    }
+    await page.getByTestId('style-preset-coastal_film').click();
+    await page.getByTestId('style-preset-coastal_film').click(); // toggle off
+    await page.getByTestId('style-preset-coastal_film').click(); // re-apply
+
+    // 3) Video AI Keyframe Extraction & Contact Sheet Workflow
+    await page.getByTestId('btn-open-ai-modal').first().click();
+    await expect(page.getByTestId('video-keyframe-panel')).toBeVisible();
+    await page.getByTestId('btn-extract-4-keyframes').click();
+    await expect(page.getByTestId('video-keyframes-strip')).toBeVisible();
+    await expect(page.getByTestId('video-keyframes-strip').locator('img')).toHaveCount(4);
+
+    const videoPrompt = await page.getByTestId('prompt-preview-textarea').inputValue();
+    expect(videoPrompt).toContain('Contact Sheet');
+    expect(videoPrompt).toContain('跨镜头一致性优先');
+
+    await page.getByTestId('btn-build-contact-sheet').click();
+    await expect(page.getByTestId('contact-sheet-preview')).toBeVisible();
+    await page.getByLabel('关闭').click();
+
+    // 4) Local Frame-by-Frame WebCodecs MP4 Video Export via UI
+    await page.getByTestId('btn-open-export').click();
+    await expect(page.getByTestId('modal-export')).toBeVisible();
+    await page.getByTestId('btn-start-export').click();
+    await expect(page.getByTestId('export-result-box')).toBeVisible({ timeout: 25000 });
+    await expect(page.getByTestId('export-result-box')).toContainText('320×180');
+    await page.getByTestId('btn-close-export').click();
+
+    // 5) Programmatic monochrome video export verification on desktop-chrome:
+    //    Prove exported MP4 actually carries GPU-graded pixels + lossless audio passthrough!
+    if (testInfo.project.name === 'desktop-chrome') {
+      const exportAudit = await page.evaluate(
+        async ({ rawBytes, hadAudio }) => {
+          const api = window.__COLOR_STUDIO_ENGINE__!;
+          const srcBlob = new Blob([new Uint8Array(rawBytes)], { type: 'video/mp4' });
+          const srcMeta = await api.inspectVideoFile(srcBlob, 'audit.mp4');
+
+          const bwAdj = api.createDefaultAdjustments();
+          bwAdj.color.saturation = -100;
+
+          const out = await api.exportGradedVideo(
+            srcBlob,
+            srcMeta,
+            bwAdj,
+            api.createDefaultTransform(),
+            null,
+            {
+              maxEdge: null,
+              fps: 24,
+              bitrate: 1_500_000,
+              preserveAudio: true,
+            },
+          );
+
+          const outMeta = await api.inspectVideoFile(out.blob, out.file.name);
+
+          // Decode frame 0 from exported MP4 to verify monochrome pixels!
+          const decVideo = await api.decodeVideoFile(out.file);
+          const ctx = decVideo.posterCanvas.getContext('2d')!;
+          const px = ctx.getImageData(10, 10, 1, 1).data;
+          decVideo.videoElement.pause();
+          URL.revokeObjectURL(decVideo.objectUrl);
+
+          return {
+            exportEngine: out.exportEngine,
+            width: out.width,
+            height: out.height,
+            frameCount: out.frameCount,
+            audioPreserved: out.audioPreserved,
+            outHasAudio: outMeta.hasAudio,
+            hadAudio,
+            exportedRgb: [px[0], px[1], px[2]],
+          };
+        },
+        { rawBytes: syntheticMp4Info.bytes, hadAudio: syntheticMp4Info.hasSyntheticAudio },
+      );
+
+      expect(exportAudit.width).toBe(320);
+      expect(exportAudit.height).toBe(180);
+      expect(exportAudit.frameCount).toBeGreaterThanOrEqual(20);
+      expect(exportAudit.exportEngine).toMatch(/^webcodecs-/);
+      if (exportAudit.hadAudio) {
+        expect(exportAudit.audioPreserved).toBe(true);
+        expect(exportAudit.outHasAudio).toBe(true);
+      }
+      // Original frame 0 was vivid blue (30, 90, 220); exported monochrome frame must have R ≈ G ≈ B!
+      expect(Math.abs(exportAudit.exportedRgb[0] - exportAudit.exportedRgb[2])).toBeLessThanOrEqual(10);
+    }
+
+    // Privacy Redline: zero external network requests or uploads!
+    expect(externalRequests).toEqual([]);
+    expect(uploadMethods).toEqual([]);
+  });
 });

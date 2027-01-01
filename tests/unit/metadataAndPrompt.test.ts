@@ -6,6 +6,13 @@ import { buildAiPrompt, generateCgpJsonSchema } from '@/core/prompt/promptEngine
 import { computeHistogramFromRgba } from '@/core/engine/HistogramEngine';
 import { createDefaultAdjustments, mergeAdjustments } from '@/core/cgp/defaults';
 import { crc32, createZipBytes } from '@/core/storage/zipWriter';
+import {
+  classifyVideoCodecFamily,
+  inferVideoInputProfile,
+  isVideoFile,
+  sniffVideoContainer,
+} from '@/core/media/videoMetadata';
+import { computeUniformKeyframeTimestamps, formatTimecode } from '@/core/media/videoKeyframes';
 
 /** Builds a minimal valid Little-Endian EXIF APP1 payload with Make="Apple", Orientation=6, and GPS IFD */
 function createTestExifApp1WithGps(): Uint8Array {
@@ -195,14 +202,34 @@ describe('Binary Metadata Writer, Format Sniffing, Prompt Engine & Histogram', (
         has_hdr_gain_map: true,
       },
     });
-    expect(pSmart).toContain('phase2-photo-v2');
+    expect(pSmart).toContain('phase3-photo-video-v3');
     expect(pSmart).toContain('display-p3');
     expect(pSmart).toContain('HDR Gain Map');
-    // Phase 2 spatial convolution filters are now exposed and 100% implemented in GPU engine
+    // Phase 2 spatial convolution filters & Phase 3 input_profile are exposed
     expect(pSmart).toContain('clarity');
     expect(pSmart).toContain('texture');
     expect(pSmart).toContain('dehaze');
     expect(pSmart).toContain('denoise');
+    expect(pSmart).toContain('input_profile');
+
+    const pVideo = buildAiPrompt({
+      mode: 'smart_recommend',
+      crossShotConsistency: true,
+      sourceContext: {
+        media_type: 'video',
+        width: 3840,
+        height: 2160,
+        duration_sec: 18.5,
+        fps: 29.97,
+        video_codec: 'hvc1.1.6.L150.90',
+        audio_codec: 'mp4a.40.2',
+        input_profile: 'apple_log',
+        keyframe_count: 6,
+      },
+    });
+    expect(pVideo).toContain('Contact Sheet');
+    expect(pVideo).toContain('apple_log');
+    expect(pVideo).toContain('跨镜头一致性优先');
 
     const pCustom = buildAiPrompt({ mode: 'custom_style', styleRequest: '港风胶片夜景' });
     expect(pCustom).toContain('港风胶片夜景');
@@ -238,5 +265,53 @@ describe('Binary Metadata Writer, Format Sniffing, Prompt Engine & Histogram', (
     expect(h.highlightClippedRatio).toBeCloseTo(0.5, 4); // white + pure red (r=255)
     expect(h.red[255]).toBe(2);
     expect(h.luma[128]).toBe(1);
+  });
+
+  it('sniffs video containers, classifies codecs, infers Log/HDR profiles, and computes keyframe timestamps', () => {
+    expect(isVideoFile('clip.MP4')).toBe(true);
+    expect(isVideoFile('IMG_001.MOV')).toBe(true);
+    expect(isVideoFile('photo.DNG')).toBe(false);
+
+    // QuickTime MOV magic: ftypqt
+    expect(
+      sniffVideoContainer(
+        new Uint8Array([0, 0, 0, 20, 0x66, 0x74, 0x79, 0x70, 0x71, 0x74, 0x20, 0x20]),
+        'unknown',
+        '',
+      ),
+    ).toBe('mov');
+    // MP4 magic: ftypisom
+    expect(
+      sniffVideoContainer(
+        new Uint8Array([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d]),
+        'unknown',
+        '',
+      ),
+    ).toBe('mp4');
+    // WebM EBML magic
+    expect(sniffVideoContainer(new Uint8Array([0x1a, 0x45, 0xdf, 0xa3]), 'x', '')).toBe('webm');
+
+    expect(classifyVideoCodecFamily('avc1.640028')).toBe('h264');
+    expect(classifyVideoCodecFamily('hvc1.1.6.L120.90')).toBe('hevc');
+    expect(classifyVideoCodecFamily('apcn')).toBe('prores');
+
+    expect(
+      inferVideoInputProfile({ fileName: 'clip.mp4', transferCharacteristics: 18, colorPrimaries: 9 }),
+    ).toBe('hlg');
+    expect(
+      inferVideoInputProfile({ fileName: 'clip.mp4', transferCharacteristics: 16, colorPrimaries: 9 }),
+    ).toBe('pq');
+    expect(
+      inferVideoInputProfile({ fileName: 'DJI_0012_DLogM.MP4', transferCharacteristics: 1, colorPrimaries: 1 }),
+    ).toBe('d_log_m');
+    expect(
+      inferVideoInputProfile({ fileName: 'iPhone_AppleLog_01.MOV', transferCharacteristics: null, colorPrimaries: null }),
+    ).toBe('apple_log');
+
+    const ts4 = computeUniformKeyframeTimestamps(10, 4);
+    expect(ts4).toHaveLength(4);
+    expect(ts4[0]).toBeCloseTo(0.6, 2);
+    expect(ts4[3]).toBeCloseTo(9.4, 2);
+    expect(formatTimecode(65.4)).toBe('01:05.4');
   });
 });

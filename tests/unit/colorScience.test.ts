@@ -19,6 +19,19 @@ import {
   srgbToLinear,
 } from '@/core/color/colorMath';
 import { encodePng16Bit } from '@/core/color/png16Encoder';
+import {
+  appleLogToLinear,
+  applyInputProfileIdtCpu,
+  cLog3ToLinear,
+  dLogMToLinear,
+  hlgToLinear,
+  linearCinemaGamutToRec709,
+  linearRec2020ToRec709,
+  linearSGamut3CineToRec709,
+  pqToLinearSdrRef,
+  rec709ToLinear,
+  sLog3ToLinear,
+} from '@/core/color/logProfiles';
 import { buildCurveLutRGBA32F, evaluateMonotoneCurve } from '@/core/color/spline';
 import { parseCubeLut, sampleLut3DTetrahedral } from '@/core/color/cubeLut';
 import { createDefaultCurves, createDefaultTransform } from '@/core/cgp/defaults';
@@ -255,5 +268,44 @@ describe('Color Science Math & Transform Geometry', () => {
     expect(dims.rotatedHeight).toBe(1200);
     expect(dims.outputWidth).toBe(800);
     expect(dims.outputHeight).toBe(800);
+  });
+
+  it('camera Log & HDR IDT curves accurately invert 18% middle gray and preserve D65 neutral white balance', () => {
+    // All D65 gamut matrices must preserve neutral gray identically (row sum = 1.0)
+    for (const fn of [linearRec2020ToRec709, linearSGamut3CineToRec709, linearCinemaGamutToRec709]) {
+      const [r, g, b] = fn(0.18, 0.18, 0.18);
+      expect(r).toBeCloseTo(0.18, 5);
+      expect(g).toBeCloseTo(0.18, 5);
+      expect(b).toBeCloseTo(0.18, 5);
+    }
+
+    // Exact published 18% linear reflection middle-gray inversions
+    expect(appleLogToLinear(0.488272)).toBeCloseTo(0.18, 3);
+    expect(sLog3ToLinear(420 / 1023)).toBeCloseTo(0.18, 4);
+    expect(cLog3ToLinear(0.331228)).toBeCloseTo(0.18, 3);
+    expect(dLogMToLinear(0.398765)).toBeCloseTo(0.18, 3);
+
+    // Rec.709, HLG, and PQ monotonicity & endpoints
+    expect(rec709ToLinear(0)).toBe(0);
+    expect(rec709ToLinear(1)).toBeCloseTo(1, 5);
+    expect(hlgToLinear(0)).toBe(0);
+    expect(hlgToLinear(0.5)).toBeCloseTo(1 / 12, 4);
+    expect(hlgToLinear(1)).toBeCloseTo(1, 4);
+    expect(pqToLinearSdrRef(0)).toBe(0);
+    expect(pqToLinearSdrRef(0.58)).toBeGreaterThan(0.8); // ~203 nits diffuse white around PQ 0.58
+
+    // Full CPU IDT pipeline outputs valid bounded neutral [0, 1] linear values for all 7 video profiles
+    for (const profile of ['rec709', 'apple_log', 's_log3', 'c_log3', 'd_log_m', 'hlg', 'pq'] as const) {
+      const [lo] = applyInputProfileIdtCpu(0.2, 0.2, 0.2, profile);
+      const [midR, midG, midB] = applyInputProfileIdtCpu(0.5, 0.5, 0.5, profile);
+      const [hi] = applyInputProfileIdtCpu(0.85, 0.85, 0.85, profile);
+      expect(lo).toBeGreaterThanOrEqual(0);
+      expect(hi).toBeLessThanOrEqual(1);
+      expect(hi).toBeGreaterThan(midR);
+      expect(midR).toBeGreaterThan(lo);
+      // Neutral gray input must stay neutral gray through every gamut matrix + tone mapper
+      expect(midR).toBeCloseTo(midG, 4);
+      expect(midG).toBeCloseTo(midB, 4);
+    }
   });
 });

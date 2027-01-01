@@ -245,5 +245,19 @@ describe('IndexedDB Persistence & Zustand Studio Store Integration', () => {
     useStudioStore.getState().clearBatch();
     expect(useStudioStore.getState().batchItems).toHaveLength(0);
     expect(useStudioStore.getState().adjustments.details.clarity).toBe(32);
+
+    // Phase 3: Log IDT profile switching + Undo/Redo + preset toggle preserving video Log IDT
+    useStudioStore.setState({ videoMedia: { kind: 'video' } as never });
+    useStudioStore.getState().setInputProfile('apple_log');
+    expect(useStudioStore.getState().adjustments.input_profile).toBe('apple_log');
+    await useStudioStore.getState().applyBuiltInStylePreset('coastal_film');
+    expect(useStudioStore.getState().adjustments.input_profile).toBe('apple_log');
+    expect(useStudioStore.getState().activeBuiltInPresetId).toBe('coastal_film');
+    // Toggling active preset off on a Log video returns to clean Log IDT base
+    await useStudioStore.getState().applyBuiltInStylePreset('coastal_film');
+    expect(useStudioStore.getState().activeBuiltInPresetId).toBeNull();
+    expect(useStudioStore.getState().adjustments.input_profile).toBe('apple_log');
+    expect(useStudioStore.getState().adjustments.light.highlights).toBe(0);
+    useStudioStore.setState({ videoMedia: null });
   });
 });

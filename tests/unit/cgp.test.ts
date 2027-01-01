@@ -179,4 +179,41 @@ describe('CGP v1.0 Protocol & Fault-Tolerant Parser', () => {
     expect(decodeRecipeFromHash('#cgp=!!!corrupt!!!')).toBeNull();
     expect(decodeRecipeFromHash('#other=123')).toBeNull();
   });
+
+  it('parses CGP v1.2 camera Log / HDR input_profile aliases and preserves input_profile in sparse & hash codecs', () => {
+    const logDoc = JSON.stringify({
+      schema_version: '1.2.0',
+      recommendations: [
+        {
+          id: 'sony_cine',
+          name: 'Sony S-Log3 电影还原',
+          adjustments: {
+            log_profile: 'slog3', // alias -> input_profile: 's_log3'
+            light: { exposure_ev: 0.2 },
+          },
+        },
+        {
+          id: 'apple_log_hdr',
+          name: 'Apple Log 电影感',
+          adjustments: {
+            input_profile: 'apple_log',
+            color: { temperature: 8 },
+          },
+        },
+      ],
+    });
+    const res = parseCgpText(logDoc);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.document.recommendations[0].adjustments.input_profile).toBe('s_log3');
+    expect(res.document.recommendations[1].adjustments.input_profile).toBe('apple_log');
+    expect(res.warnings.some((w) => w.code === 'alias' && w.path.includes('input_profile'))).toBe(true);
+
+    const sparse = toSparseAdjustments(res.document.recommendations[1].adjustments);
+    expect(sparse.input_profile).toBe('apple_log');
+
+    const hash = encodeRecipeToHash(res.document.recommendations[1].adjustments, 'Apple Log Look');
+    const decoded = decodeRecipeFromHash(hash);
+    expect(decoded?.adjustments.input_profile).toBe('apple_log');
+  });
 });
