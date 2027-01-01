@@ -193,12 +193,13 @@ AI_Color_Grading_Studio/
 - [x] **M2.6 多图批量调色与打包导出**：支持一次多选/追加多张照片、底部胶片条快速切换、一键同步当前 CGP 调色方案（可选同步裁剪/旋转）、逐张串行全分辨率导出并即时释放内存，支持纯前端零依赖 STORE ZIP 打包或逐张下载及中途取消。
 - [x] **M2.7–M2.8 全面自动化测试与线上发布**：24/24 Vitest 单元/集成测试 + 7/7 Playwright 真实浏览器 GPU/WASM/Batch/隐私/离线测试 + 实时部署上线至 `https://web.alenli.cn/about/color-studio/`。
 
-### Phase 3：本地视频调色引擎
-- MP4 / MOV（H.264 / HEVC）导入、设备编解码与内存能力检测、移动端安全分辨率/时长引导。
-- 视频帧直连 GPU 实时调色预览、时间轴与播放控制。
-- 视频关键帧自动抽取与 Contact Sheet 拼接 + 对应 AI 视频调色 Prompt。
-- 相机 Log 色彩转换 IDT（Apple Log / Sony S-Log3 / Canon C-Log3 / DJI D-Log M）。
-- 基于 WebCodecs + 纯 JS 封装器的逐帧重编码与原音轨无损保留（单线程 FFmpeg.wasm 作为降级路径）。
+### Phase 3：本地视频调色引擎（已完成并上线）
+- [x] **M3.1 CGP v1.2.0 视频协议与 Log IDT 数学库**：扩展 `input_profile`（`standard` / `rec709` / `apple_log` / `s_log3` / `c_log3` / `d_log_m` / `hlg` / `pq`）、视频 `source_context` 字段与跨镜头一致性 AI Prompt，并实装精确 D65 色域矩阵与相机 Log/BT.2100 反演函数库。
+- [x] **M3.2 WebGL 2.0 + WebGPU 双后端 Log/HDR IDT 与零分配视频帧上传**：在 GLSL 与 WGSL 同步实装 7 种视频色彩配置 IDT（Apple Metal-3 实测双后端误差均为 `0/255`），并实现 `texSubImage2D` / `copyExternalImageToTexture` 原地视频帧更新。
+- [x] **M3.3 视频能力检测、MP4/MOV 容器分析、解码器与关键帧 Contact Sheet**：使用纯前端 `mp4box` 解析编解码、帧率、音轨与 `colr`（CICP）色彩标签，提供诚实能力边界提示（如 ProRes / HDR→SDR），并支持均匀/手动抽取视频关键帧拼接 Contact Sheet。
+- [x] **M3.4 WebCodecs + 纯 JS MP4 本地逐帧导出与原音轨无损保留**：基于 `VideoDecoder`/`VideoEncoder` + `mp4box` + `mp4-muxer` 实现无需 `SharedArrayBuffer` 的逐帧 GPU 调色导出、分辨率/帧率/码率控制、零重编码 AAC/Opus 无损音轨直通、实时进度与随时取消，并提供诚实的 `MediaRecorder` 降级路径。
+- [x] **M3.5 统一视频视口与工作台 UI**：提供不遮挡画面的视频播放控制条（播放/暂停、逐帧步进、进度拖拽、静音、抽帧 AI 入口）、色彩面板 Log/HDR IDT 选择器、AI 视频关键帧工作流弹窗与视频导出弹窗。
+- [x] **M3.6–M3.7 自动化回归与线上发布**：27/27 Vitest 单元/集成测试 + 9/9 Playwright 真实浏览器照片/RAW/批量/视频全流程测试通过，已推送 GitHub `origin/main` 并部署上线至 `https://web.alenli.cn/about/color-studio/`。
 
 ### Phase 4：可选 BYOK AI 自动化
 - 支持用户自带 API Key（Gemini / ChatGPT / Claude），本地加密/可选仅会话保存。

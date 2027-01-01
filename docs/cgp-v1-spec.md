@@ -1,20 +1,20 @@
-# Color Grading Protocol (CGP) v1.1.0 规范文档
+# Color Grading Protocol (CGP) v1.2.0 规范文档
 
-**Color Grading Protocol (CGP)** 是 AI Color Grading Studio 的版本化开放 JSON 调色协议，用于解耦多模态 AI 模型（Gemini / ChatGPT / Claude 等）与本地 GPU 调色引擎。
+**Color Grading Protocol (CGP)** 是 AI Color Grading Studio 的版本化开放 JSON 调色协议，用于解耦多模态 AI 模型（Gemini / ChatGPT / Claude 等）与本地 GPU 照片/视频调色引擎。
 
-所有参数均由本项目调色引擎统一数学定义，**不假设** Apple Photos / Lightroom / Capture One 等商业软件中的同名参数具有相同数值曲线。
+所有参数均由本项目调色引擎统一数学定义，**不假设** Apple Photos / Lightroom / DaVinci Resolve / Capture One 等商业软件中的同名参数具有相同数值曲线。
 
 ---
 
 ## 1. 协议元信息与兼容性规则
 
-- `schema_version`: `"1.1.0"`（语义化版本，完全向后兼容 `"1.0.0"` 文档）
-- `pipeline_version`: `"2.0"`（Phase 2 多 Pass 空间卷积与广色域软打样管线）
-- `capability_profile`: `"phase2-photo-v2"`（严格对应引擎当前 100% 实装的参数集）
+- `schema_version`: `"1.2.0"`（语义化版本，100% 向后兼容 `"1.0.0"` 与 `"1.1.0"` 文档）
+- `pipeline_version`: `"3.0"`（Phase 3 照片与视频统一管线 + 相机 Log/HDR IDT + 多 Pass 空间卷积）
+- `capability_profile`: `"phase3-photo-video-v3"`（严格对应引擎当前 100% 实装的参数集）
 - **稀疏增量原则（Sparse Delta Encoding）**：外部 AI 仅需输出非默认值的字段；任何缺失字段由引擎自动填充默认值，大幅减少 Token 与截断风险。
 - **两阶段安全容错解析（Zero `eval`）**：
   1. 文本提取与修复：自动剥离 Markdown 代码块围栏与前后说明文字、修复尾逗号、`//` 注释、正号前缀（`+0.2`）与智能引号；严禁执行任意代码。
-  2. 归一化与校验：支持常见 LLM 别名映射（如 `exposure -> exposure_ev`、`black_point -> blacks`、`cyan -> aqua`、`luminance -> lightness`、`curves.master -> curves.rgb`、`sharpen -> sharpness`、`de_haze -> dehaze`、`noise_reduction / nr -> denoise`），越界数值自动 Clamp 至合法区间，曲线控制点自动按 `x` 排序并归一化至 `[0, 1]`，未知实验字段安全跳过并向用户透明提示。
+  2. 归一化与校验：支持常见 LLM 别名映射（如 `exposure -> exposure_ev`、`black_point -> blacks`、`cyan -> aqua`、`luminance -> lightness`、`curves.master -> curves.rgb`、`sharpen -> sharpness`、`de_haze -> dehaze`、`noise_reduction / nr -> denoise`、`log_profile / slog3 / applelog / hdr10 -> input_profile`），越界数值自动 Clamp 至合法区间，曲线控制点自动按 `x` 排序并归一化至 `[0, 1]`，未知实验字段安全跳过并向用户透明提示。
 
 ---
 
@@ -22,7 +22,8 @@
 
 | 分组 | 字段名 | 单位 | 合法范围 | 默认值 | 数学语义 |
 | --- | --- | --- | --- | --- | --- |
-| **全局** | `master_strength` | `%` | `0 .. 100` | `100` | 最终调色结果与原图在工作空间的混合比例 |
+| **全局** | `master_strength` | `%` | `0 .. 100` | `100` | 最终调色结果与原图/原片在工作空间的混合比例 |
+| **输入转换** | `input_profile` | 枚举 | `standard` / `rec709` / `apple_log` / `s_log3` / `c_log3` / `d_log_m` / `hlg` / `pq` | `"standard"` | 相机 Log / BT.2100 HDR 输入色彩转换（IDT）至线性工作空间 |
 | **`light`** | `exposure_ev` | `EV` | `-4.0 .. +4.0` | `0` | 线性光空间 `rgb * 2^EV` |
 | | `contrast` | 无 | `-100 .. +100` | `0` | 中灰锚点平滑 Hermite S 曲线对比度 |
 | | `highlights` | 无 | `-100 .. +100` | `0` | 亮度比率高光权重压缩/提亮（保护色相） |
@@ -57,13 +58,13 @@
 ```json
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Color Grading Protocol (CGP) v1.1.0",
+  "title": "Color Grading Protocol (CGP) v1.2.0",
   "type": "object",
   "required": ["schema_version", "recommendations"],
   "properties": {
-    "schema_version": { "type": "string", "const": "1.1.0" },
-    "pipeline_version": { "type": "string", "default": "2.0" },
-    "capability_profile": { "type": "string", "default": "phase2-photo-v2" },
+    "schema_version": { "type": "string", "const": "1.2.0" },
+    "pipeline_version": { "type": "string", "default": "3.0" },
+    "capability_profile": { "type": "string", "default": "phase3-photo-video-v3" },
     "analysis": {
       "type": "object",
       "properties": {
@@ -178,3 +179,4 @@
 2. **用户指定风格**：注入用户自然语言描述（支持胶片质感、日系清透、港风复古、电影青橙、自然人像等快捷标签），生成核心贴合 + 克制自然 + 氛围强化 3 套方案。
 3. **参考图调色**：引导 AI 分析图 1（原图）与图 2（风格参考图）的色彩关系、对比度与明暗分布差异，为图 1 生成自适应迁移参数。
 4. **AI 二次优化**：自动附带当前稀疏 JSON 与应用一键生成的「Before | After 前后对比拼图」，在保留当前风格方向的基础上按用户反馈迭代微调。
+5. **视频多帧 Contact Sheet 与跨镜头色彩一致性（Phase 3）**：导入视频后自动切换至视频模式，支持本地均匀/手动抽取多张关键帧并一键生成带时间戳标号的 Contact Sheet 拼图，同时在 Prompt 中注入分辨率、帧率、时长、编解码、Log/HDR 配置与「跨镜头色彩一致性优先」指导。

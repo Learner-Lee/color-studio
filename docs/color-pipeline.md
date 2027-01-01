@@ -9,7 +9,7 @@ AI Color Grading Studio 的调色引擎完全独立于 UI 层（位于 `src/core
 ```mermaid
 flowchart TD
     A["1. 解码与方向规范化 (EXIF Upright + ICC/GainMap 检出)"] --> B["2. 非破坏几何 UV 映射 (裁剪 / 90°旋转 / 翻转 / ±45°自动防黑边拉直)"]
-    B --> C["3. 线性工作空间 (IEC 61966-2-1 EOTF -> 曝光 2^EV -> 亮度归一化白平衡 -> 高光/阴影/白场/黑场/鲜明度)"]
+    B --> C["3. 线性工作空间 (sRGB/P3/Adobe RGB EOTF 或 相机 Log/HDR IDT -> 曝光 2^EV -> 亮度归一化白平衡 -> 高光/阴影/白场/黑场/鲜明度)"]
     C --> D["4. 软高光滚降 & OETF -> 感知对比度 (Hermite S-Curve) & 胶片褪色 Fade"]
     D --> E["5. OKLab 感知色彩空间 (肤色保护自然饱和度 Vibrance + 全局 Saturation)"]
     E --> F["6. 8 色带平滑余弦窗 HSL 混合器 (带低饱和度中性灰门控)"]
@@ -71,7 +71,18 @@ flowchart TD
 - **目标色域软打样（Soft Proofing）与超色域警告**：在预览阶段实时将工作色域投射至目标色域（sRGB / Display P3 / Adobe RGB）并检出 `< -0.002` 或 `> 1.002` 的越界通道，开启超色域警告时以洋红斜纹高亮标示。
 - **真 16-bit/通道无损 PNG（48-bit RGB）**：[png16Encoder.ts](file:///Users/alen/project/AI_Color_Grading_Studio/src/core/color/png16Encoder.ts) 直接读取 GPU `RGBA32F` 浮点像素，按大端序量化为 `0..65535` 16-bit RGB 扫描线，打包为 RFC 1950 zlib + 标准 `IHDR(bitDepth=16, colorType=2)` + 可选 `iCCP` ICC 配置块。
 
-### 2.9 预览与原分辨率分块导出一致性 & WebGPU 双后端一致性
+### 2.10 相机 Log 与 HDR 输入色彩转换（Phase 3 IDT）
+实现于 [logProfiles.ts](file:///Users/alen/project/AI_Color_Grading_Studio/src/core/color/logProfiles.ts)、[shaders.ts](file:///Users/alen/project/AI_Color_Grading_Studio/src/core/engine/webgl2/shaders.ts) 与 [wgslShaders.ts](file:///Users/alen/project/AI_Color_Grading_Studio/src/core/engine/webgpu/wgslShaders.ts)，在阶段 3 线性光工作空间入口执行：
+- **`standard`**：默认恒等直通（保持照片 `maxAbsDiff === 0` 零开销路径）。
+- **`rec709`**：精确 ITU-R BT.709 反演 OETF，保留标准广播黑白端点。
+- **`apple_log`**：严格依据 Apple Log 官方白皮书常数（18% 中灰 `P ≈ 0.4883 -> 0.18`）反演场景线性反射率 + 精确 D65 **Rec.2020 → Rec.709** 矩阵（行和严格等于 `1.0000000`）+ ACES 风格平滑高光滚降。
+- **`s_log3`**：依据 Sony S-Log3 官方规范（18% 中灰 `420/1023 -> 0.18`）+ 精确 D65 **S-Gamut3.Cine → Rec.709** 矩阵 + 高光滚降。
+- **`c_log3`**：依据 Canon Log 3 白皮书三段式反演（18% 中灰 `0.3312 -> 0.18`）+ 精确 D65 **Cinema Gamut → Rec.709** 矩阵 + 高光滚降。
+- **`d_log_m`**：针对 DJI Mavic 3 / Osmo Pocket 3 / Action 系列的连续分段对数反演（18% 中灰 `0.3988 -> 0.18`）+ 高光滚降。
+- **`hlg` & `pq`**：分别实现 **ITU-R BT.2100 HLG**（含 `Y^0.2` OOTF）与 **SMPTE ST 2084 PQ**（以 203-nit 漫反射白为基准）+ Rec.2020→Rec.709 矩阵 + SDR Tone Mapping；同时在界面中诚实标注当前浏览器视频导出为 8-bit SDR。
+- **双后端一致性与零分配视频帧上传**：7 组 Log/HDR IDT 在 Apple Silicon Metal-3 WebGPU 与 WebGL 2.0 间实测误差均为 **`mean=0 / max=0`**；视频播放时复用已有 GPU 纹理通过 `texSubImage2D` / `copyExternalImageToTexture` 原地更新帧数据，消除每秒 60 次纹理分配抖动。
+
+### 2.11 预览与原分辨率分块导出一致性 & WebGPU 双后端一致性
 - **尺度无关暗角与颗粒**：Shader 统一使用全图归一化输出坐标 `vOutputUv = uTileRect.xy + vLocalUv * uTileRect.zw`，且颗粒频率绑定到画幅纵横比虚拟网格，确保 1600px 代理预览与 48MP 原图分块导出具有完全一致的暗角比例与颗粒粗细。
 - **自适应 Halo Overlap 分块导出**：[TiledExporter.ts](file:///Users/alen/project/AI_Color_Grading_Studio/src/core/engine/TiledExporter.ts) 将原分辨率按 `tileSize`（移动端默认 1024px，桌面端 2048px）分块，开启锐化时扩展 `8px`、开启多 Pass 空间滤镜（Clarity / Texture / Dehaze / Denoise）时自动扩展最高 `64px` 重叠边距渲染，再精确裁剪核心有效区域拼接，彻底消除 Tile 拼缝（Playwright 9 块多 Pass 实测 `meanDiff < 0.5/255`，接缝 `<= 2/255`）。
 - **WebGPU 渐进增强一致性**：[WebGPUBackend.ts](file:///Users/alen/project/AI_Color_Grading_Studio/src/core/engine/webgpu/WebGPUBackend.ts) 与 [wgslShaders.ts](file:///Users/alen/project/AI_Color_Grading_Studio/src/core/engine/webgpu/wgslShaders.ts) 完整镜像 GLSL 数学模型，并在初始化阶段拒绝软件模拟适配器（`isFallbackAdapter`）与无效 Swapchain，自动无缝回退至 WebGL 2.0。Apple Metal-3 硬件实测单 Pass 与 WebGL 2.0 `meanDiff = 0.000`、多 Pass 空间滤镜 `meanDiff = 0.0004/255`。

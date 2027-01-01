@@ -4,48 +4,46 @@
 
 ---
 
-## 1. 浏览器与设备兼容矩阵（Phase 2）
+## 1. 浏览器与设备兼容矩阵（Phase 3）
 
-| 平台 / 浏览器 | GPU 调色引擎 | HEIC / RAW 解码路径 | 广色域与高位深导出 | 相册 / 批量导出方式 | 离线 PWA |
+| 平台 / 浏览器 | GPU 调色引擎 | 照片 / RAW 解码路径 | 本地视频播放与导出路径 | 广色域与高位深导出 | 离线 PWA |
 | --- | --- | --- | --- | --- | --- |
-| **iPhone Safari (iOS 16+)** | WebGL 2.0 (Metal 加速)；iOS 26+ 支持 WebGPU 自动启用 | HEIC 原生硬件解码；RAW/ProRAW 按需启动单线程 **LibRaw 0.22.1 WASM** Web Worker | 预览支持 P3 & 软打样；支持 16-bit PNG 与源 ICC 保留 | 单张优先系统分享入相册；批量自动本地打包 `.zip` | 支持「添加至主屏幕」独立运行 |
-| **iPadOS / macOS Safari** | WebGL 2.0 / WebGPU (Apple Metal) | HEIC 原生硬件解码；RAW 走 LibRaw WASM Worker | 支持 P3 / Adobe RGB 软打样与 16-bit PNG | 系统分享面板 / 文件下载 / 批量 ZIP | 支持 |
-| **Android Chrome (113+)** | **WebGPU** 硬件优先，自动回退 WebGL 2.0 | HEIC 懒加载 `libheif` WASM；RAW 走 LibRaw WASM Worker | 支持 P3 画布、软打样与 16-bit PNG | 系统分享 / 下载 / 批量 ZIP | 支持安装 PWA |
-| **桌面 Chrome / Edge (113+)** | **WebGPU** 硬件优先（自动过滤软件回退），自动回退 WebGL 2.0 | HEIC 懒加载 `libheif` WASM；RAW 走 LibRaw WASM Worker | 支持 P3 / Adobe RGB 软打样、超色域警告与 16-bit PNG | 直接下载 / 批量 ZIP | 支持安装 PWA |
-| **桌面 Firefox** | WebGL 2.0（WebGPU 启用后自动生效） | HEIC 懒加载 `libheif` WASM；RAW 走 LibRaw WASM Worker | 预览回退 sRGB；导出仍支持 16-bit PNG 与源 ICC | 直接下载 / 批量 ZIP | 基础离线缓存 |
+| **iPhone Safari (iOS 16.4+)** | WebGL 2.0 (Metal 加速)；新版自动启用 WebGPU | HEIC 原生解码；RAW/ProRAW 按需启动单线程 **LibRaw WASM** Worker | H.264 / HEVC 原生播放；优先 **WebCodecs + 纯 JS MP4 封装（无损音轨）**，旧系统回退 MediaRecorder | 预览支持 P3 & 软打样；照片支持 16-bit PNG & ICC；视频支持 Log/HDR→SDR | 支持添加至主屏幕独立运行 |
+| **iPadOS / macOS Safari** | WebGL 2.0 / WebGPU (Apple Metal) | HEIC 原生；RAW 走 LibRaw WASM Worker | H.264 / HEVC 原生播放 + WebCodecs MP4 无损音轨导出 | 支持 P3 / Adobe RGB 软打样与 16-bit PNG | 支持 |
+| **Android Chrome (113+)** | **WebGPU** 硬件优先，自动回退 WebGL 2.0 | HEIC 懒加载 `libheif` WASM；RAW 走 LibRaw WASM Worker | H.264 播放 + WebCodecs H.264 MP4 导出（无 COOP/COEP 依赖） | 支持 P3 画布、软打样与 16-bit PNG | 支持安装 PWA |
+| **桌面 Chrome / Edge (113+)** | **WebGPU** 硬件优先（自动过滤软件回退），自动回退 WebGL 2.0 | HEIC 懒加载 `libheif` WASM；RAW 走 LibRaw WASM Worker | H.264（及硬件支持时的 HEVC）播放 + WebCodecs 逐帧 MP4 导出 + 无损 AAC/Opus 音轨 | 支持 P3 / Adobe RGB 软打样、超色域警告与 16-bit PNG | 支持安装 PWA |
+| **桌面 Firefox** | WebGL 2.0（WebGPU 启用后自动生效） | HEIC 懒加载 `libheif` WASM；RAW 走 LibRaw WASM Worker | H.264 / WebM 播放；WebCodecs 不可用时自动切换至 MediaRecorder 降级录制 | 预览回退 sRGB；照片支持 16-bit PNG 与源 ICC | 基础离线缓存 |
 
-> **说明**：自动化测试已覆盖 Chromium 桌面与移动触控视口（iPhone 14 Pro 尺寸），并在真实 Apple Silicon Metal-3 硬件上通过了 WebGPU vs WebGL 2.0 像素一致性验证；真机 iPhone Safari 与 Android Chrome 的超大像素（48MP ProRAW）内存压力测试建议结合线上 HTTPS 地址实机验证。
+> **说明**：自动化测试已覆盖 Chromium 桌面与移动触控视口（iPhone 14 Pro 尺寸），并在真实 Apple Silicon Metal-3 硬件上验证了 WebGPU vs WebGL 2.0 单 Pass、多 Pass 空间滤镜及全部 7 种 Log/HDR IDT 的像素一致性；真机 iPhone Safari 与 Android Chrome 的 48MP ProRAW 及 4K 60fps 长时间视频导出建议结合线上 HTTPS 地址实机验收。
 
 ---
 
 ## 2. 图片与视频格式真实支持范围
 
-### Phase 1 & Phase 2 已真实实现
-- **标准与高效图片导入**：`JPEG / JPG`、`PNG`、`WebP`、`HEIC / HEIF`（Safari 原生优先，其他浏览器动态懒加载 `libheif-js` WASM）。
-- **相机 RAW / Apple ProRAW 导入（Phase 2 真实传感器解码）**：
-  - 支持 `.dng`（含 Apple ProRAW）、`.arw`（Sony）、`.cr2` / `.cr3`（Canon）、`.nef` / `.nrw`（Nikon）、`.raf`（Fujifilm）、`.rw2`（Panasonic）、`.orf`、`.pef`、`.srw`。
-  - 通过单线程 `libraw-wasm-nothread`（LibRaw 0.22.1，**无需 `SharedArrayBuffer` / COOP-COEP 响应头**）在独立 Web Worker 中调用 `raw.open()` + `raw.imageData()` 执行真实 AHD 去马赛克与相机色彩矩阵还原，**绝不使用内嵌 JPEG 缩略图冒充处理**。
-  - **诚实限制说明**：
-    1. 个别最新机型专有高效率压缩格式（如部分 Nikon HE/HE* 压缩 NEF 或新型无损压缩变体）若当前 LibRaw 0.22.1 编译配置无法解压，引擎会明确报错并建议转为标准 DNG，绝不悄悄回退到缩略图。
-    2. 移动端内存受限设备打开 48MP–61MP 超大 RAW 若触发 WASM 堆分配上限，会自动重试真实传感器 **半尺寸（`halfSize: true`）** 去马赛克解码并在信息徽章中如实告知。
+### Phase 1–3 已真实实现
+- **标准与高效图片导入**：`JPEG / JPG`、`PNG`、`WebP`、`HEIC / HEIF`（Safari 原生优先，其他浏览器按需懒加载 `libheif-js` WASM）。
+- **相机 RAW / Apple ProRAW 导入（真实传感器解码）**：
+  - 支持 `.dng`（含 Apple ProRAW）、`.arw`、`.cr2` / `.cr3`、`.nef` / `.nrw`、`.raf`、`.rw2`、`.orf`、`.pef`、`.srw`。
+  - 通过单线程 `libraw-wasm-nothread`（LibRaw 0.22.1，**无需 `SharedArrayBuffer` / COOP-COEP 响应头**）在独立 Web Worker 中执行真实 AHD 去马赛克，**绝不使用内嵌 JPEG 缩略图冒充处理**；移动端内存受限时自动切换真实传感器半尺寸解码并如实提示。
+- **视频导入、实时 GPU 预览与逐帧导出（Phase 3）**：
+  - 支持本地导入 `.mp4`、`.mov`、`.m4v`、`.webm`（H.264 / HEVC / VP9 依据浏览器原生解码能力自动检测）。
+  - 通过纯前端 `mp4box` 解析容器编码、帧率、分辨率、音轨与 ISO BMFF `colr`（CICP）色彩标签，自动识别 **HLG / PQ / Rec.709 / Apple Log / Sony S-Log3 / Canon C-Log3 / DJI D-Log M** 并挂载精确 GPU Log/HDR IDT。
+  - **关键帧 AI 闭环**：本地均匀/手动抽取视频关键帧并拼接为 Contact Sheet JPEG，同步生成跨镜头色彩一致性 AI Prompt。
+  - **本地视频导出**：优先采用 **WebCodecs `VideoEncoder` + `mp4box` 解复用 + `mp4-muxer` MP4 封装**，支持逐帧 GPU 调色、分辨率/帧率/码率调节、**零重编码无损保留原 AAC / Opus 音轨**、实时进度与随时取消；无需 `SharedArrayBuffer`，静态托管 100% 兼容。在不支持 WebCodecs 的浏览器上自动降级为 `MediaRecorder` 实时录制并透明提示。
 - **图片与批量导出**：
-  - 原分辨率及多档缩放 `JPEG`（60–100% 质量）、无损 `8-bit / 16-bit PNG`（48-bit 真 16-bit/通道 RGB PNG）、`WebP`。
-  - 可选输出色彩空间（保持原图 / `sRGB` / `Display P3` / `Adobe RGB`）、保留原始 ICC Profile、保留拍摄 EXIF、一键擦除 GPS 地理位置。
-  - 批量模式支持多张照片一键同步 CGP 调色方案、逐张解码+分块渲染+即时释放显存/内存，并支持纯前端零依赖 **STORE ZIP 打包**或逐张下载及中途取消。
-- **3D LUT 与协议**：标准 Adobe `.cube` 3D LUT（2³–65³，四面体插值）、CGP v1.1.0（含 Clarity/Texture/Dehaze/Denoise）、URL Hash (`#cgp=...`) 无后端配方分享。
+  - 支持 `JPEG` / `8-bit & 真 16-bit 无损 PNG` / `WebP`、输出色彩空间选择、保留 ICC/EXIF 并一键清除 GPS 隐私；多图批量队列支持一键同步 CGP 方案与本地 STORE ZIP 打包导出。
 
-### 明确边界与后续阶段规划（不伪造支持）
-- **浏览器 10-bit/12-bit 硬件显示与 HDR Gain Map 输出**：
-  - 受限于当前浏览器 Canvas API，标准 2D/WebGL/WebGPU 屏幕显示仍以 8-bit/通道为主（Display P3 广色域在支持的设备上生效），但 16-bit PNG 导出直接由 GPU `RGBA32F` 浮点直出编码，保留完整的 16-bit 色彩过渡精度。
-  - iPhone HDR 照片（含 Gain Map / ISO 21496-1）会被主动检出并在顶部明确标注 `HDR 增益图 · SDR 管线`，绝不覆盖原始文件。
-- **视频调色（Phase 3 规划）**：
-  - MP4 / MOV（H.264 / HEVC / ProRes）、Apple Log / Sony S-Log / Canon C-Log / DJI D-Log、关键帧抽取与 WebCodecs 逐帧重编码 + 音轨保留规划于 Phase 3。
+### 明确边界与诚实限制（绝不伪造支持）
+1. **Apple ProRes（`.mov` / `apcn`, `apch`, `ap4h`）**：大多数桌面与移动浏览器（含 Chrome/Firefox/Android）**不支持** ProRes 原生硬件解码，仅部分 macOS Safari 受限支持。引擎在导入时会通过 `mp4box` 主动检出 ProRes 并在解码失败时明确建议先转码为 H.264 / HEVC MP4。
+2. **10-bit HDR（HLG / PQ）视频与 iPhone HDR Gain Map 照片输出**：受限于当前浏览器 WebGL/WebGPU 常规视频编码管线，预览与导出均在高精度浮点空间完成 **BT.2100 → Rec.709 SDR Tone Mapping** 并输出标准 8-bit H.264 MP4（原始 HDR 素材永不被覆盖）；照片支持真 16-bit PNG 无损导出。
+3. **非 AAC / Opus 音轨（如部分相机录制的无压缩 LPCM / AC-3 音轨）**：MP4 零重编码直通仅支持 AAC（`mp4a`）与 Opus；若遇到其他音轨编码，导出面板与结果卡片会如实提示音轨限制。
+4. **个别最新机型专有高效率 RAW 压缩（如部分 Nikon HE/HE* NEF）**：若当前 LibRaw 0.22.1 无法解压，将诚实报错并建议转为标准 DNG。
 
 ---
 
 ## 3. 移动端性能与内存保护机制
 
-1. **双分辨率管线**：交互编辑使用自适应代理纹理（移动端上限 1600px，桌面端 2400px），高像素照片自动限缩代理边长保障 60fps；导出时独立建立分块渲染管线以原始分辨率输出。
-2. **自适应 Halo Overlap 分块防 OOM**：导出按 1024×1024（移动端）或 2048×2048（桌面端）分块，开启空间卷积滤镜时自动扩展 64px 重叠区渲染，渲染完立即释放 GPU 显存，并支持随时取消。
-3. **RAW Worker 与批量队列内存回收**：每次 RAW 解码完毕后立即调用 `worker.terminate()` 释放 Emscripten WASM 堆；批量导出采用严格串行管线，每张照片渲染完毕即调用 `releaseDecodedMedia` 释放原图 Canvas，防止多张大图同时驻留撑爆手机内存。
-4. **iOS Safari 杀后台保护 & WebGL 上下文恢复**：导入原图与编辑状态 450ms 自动防抖持久化至 IndexedDB，同时监听 `webglcontextlost` / `webglcontextrestored` 与 WebGPU `device.lost` 自动恢复。
+1. **双分辨率照片管线 + 零分配视频帧更新**：照片编辑使用自适应代理纹理（移动端上限 1600px，桌面端 2400px）；视频播放复用 GPU 纹理通过 `texSubImage2D` / `copyExternalImageToTexture` 原地更新帧数据，直方图在播放期间节流至 5Hz 保持流畅。
+2. **WebCodecs 队列背压与即时帧释放**：视频逐帧导出严格限制 `decodeQueueSize` / `encodeQueueSize <= 6`，每编码完一帧立即调用 `VideoFrame.close()` 释放硬件显存；导出结束/取消后立即销毁编码器与 GPU 上下文。
+3. **自适应 Halo Overlap 分块与批量内存回收**：照片导出按 1024/2048px 分块（空间滤镜扩展 64px 重叠区）；RAW Worker 与批量队列均在每张完成后立即释放 WASM 堆与原图 Canvas。
+4. **iOS Safari 杀后台保护 & GPU 上下文恢复**：照片原图与工程 450ms 防抖自动持久化至 IndexedDB，同时监听 `webglcontextlost` / `webglcontextrestored` 与 WebGPU `device.lost`。
