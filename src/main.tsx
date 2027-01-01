@@ -10,6 +10,7 @@ import { createDefaultAdjustments, createDefaultTransform } from './core/cgp/def
 import { parseCubeLut } from './core/color/cubeLut';
 import { encodePng16Bit } from './core/color/png16Encoder';
 import { decodeCameraRaw } from './core/media/rawDecoder';
+import { createZipBytes } from './core/storage/zipWriter';
 
 declare global {
   interface Window {
@@ -23,6 +24,7 @@ declare global {
       parseCubeLut: typeof parseCubeLut;
       encodePng16Bit: typeof encodePng16Bit;
       decodeCameraRaw: typeof decodeCameraRaw;
+      createZipBytes: typeof createZipBytes;
     };
   }
 }
@@ -37,6 +39,7 @@ window.__COLOR_STUDIO_ENGINE__ = {
   parseCubeLut,
   encodePng16Bit,
   decodeCameraRaw,
+  createZipBytes,
 };
 
 ReactDOM.createRoot(document.getElementById('root')!).render(

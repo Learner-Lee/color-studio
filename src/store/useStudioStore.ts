@@ -64,7 +64,22 @@ export type EditorTab =
   | 'lut'
   | 'crop';
 
-export type StudioModal = 'none' | 'ai' | 'export' | 'projects' | 'diagnostics';
+export type StudioModal = 'none' | 'ai' | 'export' | 'projects' | 'diagnostics' | 'batch';
+
+export interface BatchPhotoItem {
+  id: string;
+  file: File;
+  fileName: string;
+  fileSize: number;
+  thumbUrl: string | null;
+  thumbIsObjectUrl: boolean;
+  selected: boolean;
+  adjustments: GradingAdjustments;
+  transform: TransformAdjustments;
+  activeBuiltInPresetId: string | null;
+  activeRecommendationId: string | null;
+  syncedLookLabel?: string;
+}
 
 export interface HistoryEntry {
   id: string;
@@ -151,12 +166,24 @@ export interface StudioState {
   localPresets: LocalPresetRecord[];
   savedProjects: SavedProjectRecord[];
 
+  // Multi-Photo Batch Queue (Phase 2)
+  batchItems: BatchPhotoItem[];
+  activeBatchItemId: string | null;
+
   // Toasts
   toasts: ToastMessage[];
 
   // Actions
   bootstrap: () => Promise<void>;
   importFile: (file: File) => Promise<void>;
+  importFiles: (files: File[]) => Promise<void>;
+  addFilesToBatch: (files: File[]) => Promise<void>;
+  selectBatchItem: (id: string) => Promise<void>;
+  toggleBatchItemSelected: (id: string) => void;
+  setAllBatchSelected: (selected: boolean) => void;
+  removeBatchItem: (id: string) => Promise<void>;
+  clearBatch: () => void;
+  syncCurrentLookToBatch: (options?: { includeTransform?: boolean; onlySelected?: boolean }) => number;
 
   // Grading mutations (live + commitHistory)
   setMasterStrength: (val: number) => void;
@@ -236,6 +263,86 @@ export interface StudioState {
   dismissToast: (id: string) => void;
 }
 
+function createLightweightThumbUrl(file: File): { url: string | null; isObjectUrl: boolean } {
+  const lower = file.name.toLowerCase();
+  const isBrowserNativeImg =
+    file.type === 'image/jpeg' ||
+    file.type === 'image/png' ||
+    file.type === 'image/webp' ||
+    /\.(jpe?g|png|webp)$/i.test(lower);
+  if (isBrowserNativeImg && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+    try {
+      return { url: URL.createObjectURL(file), isObjectUrl: true };
+    } catch {
+      return { url: null, isObjectUrl: false };
+    }
+  }
+  return { url: null, isObjectUrl: false };
+}
+
+function createCanvasThumbDataUrl(canvas: HTMLCanvasElement, maxEdge = 160): string | null {
+  try {
+    const scale = Math.min(1, maxEdge / Math.max(1, canvas.width, canvas.height));
+    const w = Math.max(1, Math.round(canvas.width * scale));
+    const h = Math.max(1, Math.round(canvas.height * scale));
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    const ctx = c.getContext('2d');
+    if (!ctx) return null;
+    ctx.drawImage(canvas, 0, 0, w, h);
+    return c.toDataURL('image/jpeg', 0.72);
+  } catch {
+    return null;
+  }
+}
+
+function revokeBatchThumb(item: BatchPhotoItem): void {
+  if (item.thumbIsObjectUrl && item.thumbUrl && typeof URL !== 'undefined') {
+    try {
+      URL.revokeObjectURL(item.thumbUrl);
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function makeBatchItem(
+  file: File,
+  adjustments?: GradingAdjustments,
+  transform?: TransformAdjustments,
+): BatchPhotoItem {
+  const thumb = createLightweightThumbUrl(file);
+  return {
+    id: `batch_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+    file,
+    fileName: file.name,
+    fileSize: file.size,
+    thumbUrl: thumb.url,
+    thumbIsObjectUrl: thumb.isObjectUrl,
+    selected: true,
+    adjustments: adjustments ? cloneAdjustments(adjustments) : createDefaultAdjustments(),
+    transform: transform ? cloneTransform(transform) : createDefaultTransform(),
+    activeBuiltInPresetId: null,
+    activeRecommendationId: null,
+  };
+}
+
+function snapshotActiveBatchItem(s: StudioState): BatchPhotoItem[] {
+  if (!s.activeBatchItemId || s.batchItems.length === 0) return s.batchItems;
+  return s.batchItems.map((item) =>
+    item.id === s.activeBatchItemId
+      ? {
+          ...item,
+          adjustments: cloneAdjustments(s.adjustments),
+          transform: cloneTransform(s.transform),
+          activeBuiltInPresetId: s.activeBuiltInPresetId,
+          activeRecommendationId: s.activeRecommendationId,
+        }
+      : item,
+  );
+}
+
 function scheduleDraftSave(get: () => StudioState): void {
   if (draftTimer) clearTimeout(draftTimer);
   draftTimer = setTimeout(() => {
@@ -298,6 +405,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
   localPresets: [],
   savedProjects: [],
+  batchItems: [],
+  activeBatchItemId: null,
   toasts: [],
 
   bootstrap: async () => {
@@ -425,6 +534,209 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       set({ isLoadingMedia: false, loadProgressText: null, loadError: message });
       get().pushToast('error', message);
     }
+  },
+
+  importFiles: async (files: File[]) => {
+    if (!files || files.length === 0) return;
+    if (files.length === 1) {
+      // Single file import keeps exact single-photo experience unless user explicitly adds to batch
+      const prevItems = get().batchItems;
+      for (const item of prevItems) revokeBatchThumb(item);
+      set({ batchItems: [], activeBatchItemId: null });
+      await get().importFile(files[0]);
+      return;
+    }
+
+    // Multiple files: create a fresh batch queue and open the first photo
+    const prevItems = get().batchItems;
+    for (const item of prevItems) revokeBatchThumb(item);
+
+    const hadNoMedia = !get().media;
+    const baseAdj = hadNoMedia ? cloneAdjustments(get().adjustments) : createDefaultAdjustments();
+    const items = files.map((file, idx) =>
+      makeBatchItem(file, idx === 0 ? baseAdj : createDefaultAdjustments()),
+    );
+    set({ batchItems: items, activeBatchItemId: null });
+    await get().selectBatchItem(items[0].id);
+    get().pushToast(
+      'success',
+      `已导入 ${items.length} 张照片进入批量队列，调整好一张后可一键同步参数并批量导出`,
+    );
+  },
+
+  addFilesToBatch: async (files: File[]) => {
+    if (!files || files.length === 0) return;
+    const state = get();
+    let currentItems = snapshotActiveBatchItem(state);
+    let currentActiveId = state.activeBatchItemId;
+
+    // Promote currently open single photo into batch queue first so user doesn't lose edits
+    if (currentItems.length === 0 && state.media) {
+      const existingFile =
+        state.media.blob instanceof File
+          ? state.media.blob
+          : new File([state.media.blob], state.media.metadata.fileName, {
+              type: state.media.metadata.mimeType || 'image/jpeg',
+            });
+      const promoted = makeBatchItem(existingFile, state.adjustments, state.transform);
+      promoted.activeBuiltInPresetId = state.activeBuiltInPresetId;
+      promoted.activeRecommendationId = state.activeRecommendationId;
+      if (!promoted.thumbUrl) {
+        promoted.thumbUrl = createCanvasThumbDataUrl(state.media.proxyCanvas);
+        promoted.thumbIsObjectUrl = false;
+      }
+      currentItems = [promoted];
+      currentActiveId = promoted.id;
+    }
+
+    const added = files.map((f) => makeBatchItem(f));
+    const merged = [...currentItems, ...added];
+    set({ batchItems: merged, activeBatchItemId: currentActiveId });
+
+    if (!currentActiveId && added.length > 0) {
+      await get().selectBatchItem(added[0].id);
+    }
+    get().pushToast('success', `已添加 ${added.length} 张照片至批量队列（共 ${merged.length} 张）`);
+  },
+
+  selectBatchItem: async (id: string) => {
+    const state = get();
+    const target = state.batchItems.find((b) => b.id === id);
+    if (!target) return;
+
+    // Save current active item's adjustments/transform before switching
+    const updatedList = snapshotActiveBatchItem(state);
+    set({
+      batchItems: updatedList,
+      isLoadingMedia: true,
+      loadProgressText: `正在切换至 ${target.fileName}...`,
+      loadError: null,
+    });
+
+    try {
+      const decoded = await decodeImageFile(
+        target.file,
+        target.fileName,
+        get().capabilities.recommendedProxyMaxEdge,
+        (stage) => set({ loadProgressText: stage }),
+      );
+      const prev = get().media;
+      const targetItem = get().batchItems.find((b) => b.id === id) ?? target;
+      const nextAdj = cloneAdjustments(targetItem.adjustments);
+      const nextTr = cloneTransform(targetItem.transform);
+      const lut = nextAdj.lut ? await lutRegistry.ensureLoaded(nextAdj.lut.id) : null;
+
+      // Populate thumbnail for RAW/HEIC items once decoded
+      const thumbDataUrl = targetItem.thumbUrl
+        ? targetItem.thumbUrl
+        : createCanvasThumbDataUrl(decoded.proxyCanvas);
+
+      set((s) => ({
+        media: decoded,
+        isLoadingMedia: false,
+        loadProgressText: null,
+        loadError: null,
+        activeBatchItemId: id,
+        batchItems: s.batchItems.map((b) =>
+          b.id === id && !b.thumbUrl && thumbDataUrl
+            ? { ...b, thumbUrl: thumbDataUrl, thumbIsObjectUrl: false }
+            : b,
+        ),
+        adjustments: nextAdj,
+        transform: nextTr,
+        activeLut: lut,
+        compareLut: null,
+        activeRecommendationId: targetItem.activeRecommendationId,
+        activeBuiltInPresetId: targetItem.activeBuiltInPresetId,
+        compareRecommendationId: null,
+        compareMode: 'none',
+        inputColorSpaceOverride: null,
+        recommendationThumbs: {},
+        zoom: 1,
+        panX: 0,
+        panY: 0,
+        eyedropperActive: false,
+        history: [makeHistoryEntry(`切换至 ${target.fileName}`, nextAdj, nextTr)],
+        historyIndex: 0,
+      }));
+
+      releaseDecodedMedia(prev);
+      scheduleDraftSave(get);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : `解码 ${target.fileName} 失败`;
+      set({ isLoadingMedia: false, loadProgressText: null, loadError: message });
+      get().pushToast('error', message);
+    }
+  },
+
+  toggleBatchItemSelected: (id) => {
+    set((s) => ({
+      batchItems: s.batchItems.map((b) => (b.id === id ? { ...b, selected: !b.selected } : b)),
+    }));
+  },
+
+  setAllBatchSelected: (selected) => {
+    set((s) => ({
+      batchItems: s.batchItems.map((b) => ({ ...b, selected })),
+    }));
+  },
+
+  removeBatchItem: async (id) => {
+    const s = get();
+    const target = s.batchItems.find((b) => b.id === id);
+    if (!target) return;
+    revokeBatchThumb(target);
+
+    const remaining = s.batchItems.filter((b) => b.id !== id);
+    const wasActive = s.activeBatchItemId === id;
+    set({
+      batchItems: remaining,
+      activeBatchItemId: wasActive ? null : s.activeBatchItemId,
+    });
+
+    if (wasActive && remaining.length > 0) {
+      await get().selectBatchItem(remaining[0].id);
+    }
+  },
+
+  clearBatch: () => {
+    const items = get().batchItems;
+    for (const item of items) revokeBatchThumb(item);
+    set({ batchItems: [], activeBatchItemId: null });
+    get().pushToast('info', '已退出批量模式（当前照片与编辑已保留）');
+  },
+
+  syncCurrentLookToBatch: (options = {}) => {
+    const s = get();
+    const { includeTransform = false, onlySelected = true } = options;
+    if (s.batchItems.length === 0) return 0;
+
+    const activePreset = s.activeBuiltInPresetId
+      ? BUILT_IN_STYLE_PRESETS.find((p) => p.id === s.activeBuiltInPresetId)?.name
+      : undefined;
+    const activeRec = s.activeRecommendationId
+      ? s.cgpDocument?.recommendations.find((r) => r.id === s.activeRecommendationId)?.name
+      : undefined;
+    const lookLabel = activePreset || activeRec || '当前调色方案';
+
+    let count = 0;
+    const updated = s.batchItems.map((item) => {
+      const shouldSync = item.id === s.activeBatchItemId || !onlySelected || item.selected;
+      if (!shouldSync) return item;
+      count++;
+      return {
+        ...item,
+        adjustments: cloneAdjustments(s.adjustments),
+        transform: includeTransform ? cloneTransform(s.transform) : item.transform,
+        activeBuiltInPresetId: s.activeBuiltInPresetId,
+        activeRecommendationId: s.activeRecommendationId,
+        syncedLookLabel: lookLabel,
+      };
+    });
+
+    set({ batchItems: updated });
+    get().pushToast('success', `已将「${lookLabel}」同步应用到 ${count} 张照片`);
+    return count;
   },
 
   setMasterStrength: (val) => {

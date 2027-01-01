@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   Contrast,
+  CopyCheck,
   Crop,
   Download,
   FolderOpen,
@@ -32,6 +33,7 @@ import { AiWorkflowModal } from './modals/AiWorkflowModal';
 import { ExportModal } from './modals/ExportModal';
 import { ProjectsModal } from './modals/ProjectsModal';
 import { DiagnosticsModal } from './modals/DiagnosticsModal';
+import { BatchModal } from './modals/BatchModal';
 
 const EDITOR_TABS: Array<{ id: EditorTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'ai', label: 'AI 推荐', icon: Sparkles },
@@ -65,8 +67,12 @@ export const StudioApp: React.FC = () => {
   const captureThumbRef = useRef<() => string>(() => '');
 
   const bootstrap = useStudioStore((s) => s.bootstrap);
-  const importFile = useStudioStore((s) => s.importFile);
+  const importFiles = useStudioStore((s) => s.importFiles);
   const media = useStudioStore((s) => s.media);
+  const batchItems = useStudioStore((s) => s.batchItems);
+  const activeBatchItemId = useStudioStore((s) => s.activeBatchItemId);
+  const selectBatchItem = useStudioStore((s) => s.selectBatchItem);
+  const syncCurrentLookToBatch = useStudioStore((s) => s.syncCurrentLookToBatch);
   const activeTab = useStudioStore((s) => s.activeTab);
   const activeModal = useStudioStore((s) => s.activeModal);
   const historyIndex = useStudioStore((s) => s.historyIndex);
@@ -122,19 +128,19 @@ export const StudioApp: React.FC = () => {
   }, []);
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      void importFile(file);
+    const files = e.target.files ? Array.from(e.target.files) : [];
+    if (files.length > 0) {
+      void importFiles(files);
       e.target.value = '';
     }
   };
 
-  // Drag & drop photo anywhere onto studio
+  // Drag & drop single or multiple photos anywhere onto studio
   const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
-    const file = e.dataTransfer.files?.[0];
-    if (file) {
-      void importFile(file);
+    const files = e.dataTransfer.files ? Array.from(e.dataTransfer.files) : [];
+    if (files.length > 0) {
+      void importFiles(files);
     }
   };
 
@@ -171,10 +177,11 @@ export const StudioApp: React.FC = () => {
       className="flex h-[100dvh] w-full flex-col overflow-hidden bg-[#0b0c10] text-zinc-100"
       data-testid="studio-app"
     >
-      {/* Hidden File Picker (supports JPEG, PNG, WebP, HEIC/HEIF, and real LibRaw WASM camera RAW/ProRAW) */}
+      {/* Hidden File Picker (supports multi-select batch + JPEG, PNG, WebP, HEIC/HEIF, real LibRaw WASM RAW/ProRAW) */}
       <input
         ref={fileInputRef}
         type="file"
+        multiple
         accept="image/jpeg,image/png,image/webp,image/heic,image/heif,image/x-adobe-dng,.jpg,.jpeg,.png,.webp,.heic,.heif,.dng,.arw,.cr2,.cr3,.nef,.nrw,.raf,.rw2,.orf,.pef,.srw"
         onChange={handleFileChange}
         className="hidden"
@@ -184,13 +191,13 @@ export const StudioApp: React.FC = () => {
       {/* =================================================================== */}
       {/* TOP BAR (Safe-Area Aware Mobile + Full Workstation Desktop Header)  */}
       {/* =================================================================== */}
-      <header className="pt-safe z-20 flex shrink-0 items-center justify-between border-b border-white/10 bg-[#101218]/95 px-3 py-2 backdrop-blur-md">
-        <div className="flex items-center gap-2 min-w-0">
+      <header className="pt-safe z-20 flex shrink-0 items-center justify-between gap-1.5 border-b border-white/10 bg-[#101218]/95 px-2.5 py-2 backdrop-blur-md sm:px-3">
+        <div className="flex items-center gap-1.5 min-w-0 sm:gap-2">
           <button
             type="button"
             onClick={() => setActiveModal('projects')}
-            title="本地项目、预设、历史与样片"
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-white/5 text-zinc-200 hover:bg-white/10"
+            title="本地项目、预设与历史"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-white/5 text-zinc-200 hover:bg-white/10 sm:h-9 sm:w-9"
             data-testid="btn-projects"
           >
             <FolderOpen className="h-4 w-4" />
@@ -201,7 +208,7 @@ export const StudioApp: React.FC = () => {
               <span className="hidden truncate text-sm font-semibold tracking-tight text-white sm:inline">
                 AI Color Grading Studio
               </span>
-              <span className="truncate text-xs font-semibold tracking-tight text-white sm:hidden">
+              <span className="truncate text-[11px] font-semibold tracking-tight text-white sm:hidden">
                 ColorStudio
               </span>
               <span className="hidden shrink-0 whitespace-nowrap rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-300 sm:inline">
@@ -209,7 +216,7 @@ export const StudioApp: React.FC = () => {
               </span>
             </div>
             {media && (
-              <p className="max-w-[115px] truncate font-mono text-[10px] text-zinc-400 sm:max-w-none sm:text-zinc-500">
+              <p className="max-w-[90px] truncate font-mono text-[10px] text-zinc-400 sm:max-w-none sm:text-zinc-500">
                 {media.metadata.fileName} · {media.originalWidth}×{media.originalHeight} ·{' '}
                 {media.metadata.colorSpace.toUpperCase()}
               </p>
@@ -218,14 +225,34 @@ export const StudioApp: React.FC = () => {
         </div>
 
         {/* Center/Right Controls */}
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
+          <button
+            type="button"
+            onClick={() => setActiveModal('batch')}
+            title="批量导入、方案同步与批量导出"
+            className={`relative flex h-8 w-8 shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-xl border text-xs font-medium transition-colors sm:h-9 sm:w-auto sm:px-2.5 ${
+              batchItems.length > 1
+                ? 'border-amber-400/50 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
+                : 'border-white/10 bg-white/5 text-zinc-200 hover:bg-white/10'
+            }`}
+            data-testid="btn-open-batch"
+          >
+            <Layers className="h-3.5 w-3.5 text-amber-400" />
+            <span className="hidden sm:inline">批量</span>
+            {batchItems.length > 0 && (
+              <span className="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500 px-1 font-mono text-[9px] font-bold text-black sm:static sm:h-auto sm:min-w-0 sm:rounded sm:bg-amber-500/25 sm:text-[10px] sm:text-amber-200">
+                {batchItems.length}
+              </span>
+            )}
+          </button>
+
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            className="flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-white/10 bg-white/5 px-2.5 text-xs font-medium text-zinc-100 hover:bg-white/10"
+            className="flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border border-white/10 bg-white/5 px-2 text-xs font-medium text-zinc-100 hover:bg-white/10 sm:h-9 sm:gap-1.5 sm:px-2.5"
             data-testid="btn-import-photo"
           >
-            <ImagePlus className="h-4 w-4 text-amber-400" />
+            <ImagePlus className="h-3.5 w-3.5 text-amber-400 sm:h-4 sm:w-4" />
             <span>导入</span>
           </button>
 
@@ -235,20 +262,20 @@ export const StudioApp: React.FC = () => {
               disabled={!canUndo}
               onClick={undo}
               title="撤销 (Ctrl/Cmd+Z)"
-              className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-200 hover:bg-white/10 disabled:opacity-30"
+              className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-200 hover:bg-white/10 disabled:opacity-30 sm:h-8 sm:w-8"
               data-testid="btn-undo"
             >
-              <Undo2 className="h-4 w-4" />
+              <Undo2 className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
             </button>
             <button
               type="button"
               disabled={!canRedo}
               onClick={redo}
               title="重做 (Ctrl/Cmd+Shift+Z)"
-              className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-200 hover:bg-white/10 disabled:opacity-30"
+              className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-200 hover:bg-white/10 disabled:opacity-30 sm:h-8 sm:w-8"
               data-testid="btn-redo"
             >
-              <Redo2 className="h-4 w-4" />
+              <Redo2 className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
             </button>
           </div>
 
@@ -269,20 +296,20 @@ export const StudioApp: React.FC = () => {
             type="button"
             onClick={() => setActiveModal('diagnostics')}
             title="设备 GPU 能力、色彩空间与隐私信息"
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-white/5 text-zinc-300 hover:bg-white/10"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-white/5 text-zinc-300 hover:bg-white/10 sm:h-9 sm:w-9"
             data-testid="btn-diagnostics"
           >
-            <Info className="h-4 w-4" />
+            <Info className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
           </button>
 
           <button
             type="button"
             disabled={!media}
             onClick={() => setActiveModal('export')}
-            className="flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl bg-amber-500 px-3 text-xs font-semibold text-black shadow-md shadow-amber-500/20 hover:bg-amber-400 disabled:opacity-40"
+            className="flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-xl bg-amber-500 px-2.5 text-xs font-semibold text-black shadow-md shadow-amber-500/20 hover:bg-amber-400 disabled:opacity-40 sm:h-9 sm:gap-1.5 sm:px-3"
             data-testid="btn-open-export"
           >
-            <Download className="h-4 w-4" />
+            <Download className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
             <span>导出</span>
           </button>
         </div>
@@ -306,12 +333,73 @@ export const StudioApp: React.FC = () => {
           </aside>
         )}
 
-        {/* Center Hero Canvas Viewport */}
+        {/* Center Hero Canvas Viewport + Optional Batch Filmstrip */}
         <section className="relative flex min-h-0 flex-1 flex-col">
           <GradingViewport
             onCaptureThumbnailReady={handleCaptureReady}
             onRequestImport={() => fileInputRef.current?.click()}
           />
+
+          {/* Compact Multi-Photo Batch Filmstrip (appears automatically when >= 2 photos imported) */}
+          {batchItems.length > 1 && (
+            <div
+              className="flex shrink-0 items-center gap-2 border-t border-white/10 bg-[#0d0f14]/95 px-3 py-1.5"
+              data-testid="batch-filmstrip"
+            >
+              <div className="studio-scroll-none flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto">
+                {batchItems.map((item) => {
+                  const isActive = item.id === activeBatchItemId;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => void selectBatchItem(item.id)}
+                      title={item.fileName}
+                      className={`relative h-10 w-12 shrink-0 overflow-hidden rounded-lg border transition-all ${
+                        isActive
+                          ? 'border-amber-400 ring-1 ring-amber-400/50'
+                          : 'border-white/15 opacity-70 hover:opacity-100'
+                      }`}
+                    >
+                      {item.thumbUrl ? (
+                        <img
+                          src={item.thumbUrl}
+                          alt={item.fileName}
+                          className="h-full w-full object-cover"
+                        />
+                      ) : (
+                        <div className="flex h-full w-full items-center justify-center bg-zinc-900 font-mono text-[9px] text-amber-300 uppercase">
+                          {item.fileName.split('.').pop()?.slice(0, 4) || 'IMG'}
+                        </div>
+                      )}
+                      {item.syncedLookLabel && (
+                        <span className="absolute right-0.5 bottom-0.5 h-2 w-2 rounded-full bg-emerald-400 ring-1 ring-black" />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => syncCurrentLookToBatch({ includeTransform: false, onlySelected: false })}
+                className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-amber-400/35 bg-amber-500/15 px-2.5 py-1.5 text-[11px] font-medium text-amber-200 hover:bg-amber-500/25"
+                data-testid="btn-filmstrip-sync-all"
+              >
+                <CopyCheck className="h-3.5 w-3.5" />
+                <span>同步至全部</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveModal('batch')}
+                className="shrink-0 whitespace-nowrap rounded-lg bg-amber-500 px-2.5 py-1.5 text-[11px] font-semibold text-black hover:bg-amber-400"
+                data-testid="btn-filmstrip-export"
+              >
+                批量导出 ({batchItems.length})
+              </button>
+            </div>
+          )}
         </section>
 
         {/* Desktop Right Dock: Live Histogram + Manual Parameter Inspector */}
@@ -398,6 +486,7 @@ export const StudioApp: React.FC = () => {
       {activeModal === 'export' && <ExportModal />}
       {activeModal === 'projects' && <ProjectsModal captureThumbnail={() => captureThumbRef.current()} />}
       {activeModal === 'diagnostics' && <DiagnosticsModal />}
+      {activeModal === 'batch' && <BatchModal />}
 
       {/* Toast Stack */}
       {toasts.length > 0 && (
