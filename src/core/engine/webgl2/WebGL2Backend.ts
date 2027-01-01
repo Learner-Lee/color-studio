@@ -8,6 +8,7 @@ import { createDefaultAdjustments, isIdentityCurve } from '../../cgp/defaults';
 import { buildCurveLutRGBA32F, CURVE_LUT_SIZE } from '../../color/spline';
 import { ParsedCubeLut } from '../../color/cubeLut';
 import { computeStraightenScale, computeTransformedDimensions } from '../../color/colorMath';
+import { inputProfileToShaderIndex } from '../../color/logProfiles';
 import { computeHistogramFromRgba } from '../HistogramEngine';
 import {
   EngineCapabilities,
@@ -173,6 +174,7 @@ interface MainUniforms {
   uOutputColorSpace: WebGLUniformLocation | null;
   uSoftProofMode: WebGLUniformLocation | null;
   uShowGamutWarning: WebGLUniformLocation | null;
+  uInputProfile: WebGLUniformLocation | null;
   uStageMode: WebGLUniformLocation | null;
   uMasterStrength: WebGLUniformLocation | null;
   uExposureEv: WebGLUniformLocation | null;
@@ -318,6 +320,8 @@ export class WebGL2Backend implements RenderBackend {
     };
     this.handleRestoredBound = () => {
       if (this.disposed) return;
+      this.sourceTex = null;
+      this.lutTex = null;
       this.uploadedLutRef = null;
       this.clearFbos();
       this.initGpuResources();
@@ -394,6 +398,7 @@ export class WebGL2Backend implements RenderBackend {
       uOutputColorSpace: gl.getUniformLocation(program, 'uOutputColorSpace'),
       uSoftProofMode: gl.getUniformLocation(program, 'uSoftProofMode'),
       uShowGamutWarning: gl.getUniformLocation(program, 'uShowGamutWarning'),
+      uInputProfile: gl.getUniformLocation(program, 'uInputProfile'),
       uStageMode: gl.getUniformLocation(program, 'uStageMode'),
       uMasterStrength: gl.getUniformLocation(program, 'uMasterStrength'),
       uExposureEv: gl.getUniformLocation(program, 'uExposureEv'),
@@ -587,12 +592,18 @@ export class WebGL2Backend implements RenderBackend {
     colorSpace: WorkingColorSpace = 'srgb',
   ): void {
     const gl = this.gl;
+    const sameDims =
+      Boolean(this.sourceTex) &&
+      this.sourceWidth === width &&
+      this.sourceHeight === height &&
+      this.sourceColorSpace === colorSpace;
+
     this.cachedSource = source;
     this.sourceWidth = width;
     this.sourceHeight = height;
     this.sourceColorSpace = colorSpace;
 
-    if (this.capabilities.displayP3Canvas) {
+    if (!sameDims && this.capabilities.displayP3Canvas) {
       try {
         gl.drawingBufferColorSpace = colorSpace === 'display-p3' ? 'display-p3' : 'srgb';
       } catch {
@@ -608,23 +619,32 @@ export class WebGL2Backend implements RenderBackend {
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0);
     gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+    if (!sameDims) {
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    }
 
     if (source instanceof ImageData) {
-      gl.texImage2D(
-        gl.TEXTURE_2D,
-        0,
-        gl.RGBA8,
-        source.width,
-        source.height,
-        0,
-        gl.RGBA,
-        gl.UNSIGNED_BYTE,
-        source.data,
-      );
+      if (sameDims) {
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, source.width, source.height, gl.RGBA, gl.UNSIGNED_BYTE, source.data);
+      } else {
+        gl.texImage2D(
+          gl.TEXTURE_2D,
+          0,
+          gl.RGBA8,
+          source.width,
+          source.height,
+          0,
+          gl.RGBA,
+          gl.UNSIGNED_BYTE,
+          source.data,
+        );
+      }
+    } else if (sameDims) {
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, source);
     } else {
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, source);
     }
@@ -732,6 +752,7 @@ export class WebGL2Backend implements RenderBackend {
     gl.uniform1i(u.uOutputColorSpace, colorSpaceToInt(options.outputColorSpace));
     gl.uniform1i(u.uSoftProofMode, softProofToInt(options.softProof));
     gl.uniform1f(u.uShowGamutWarning, options.showGamutWarning ? 1.0 : 0.0);
+    gl.uniform1i(u.uInputProfile, inputProfileToShaderIndex(adjustments.input_profile));
     gl.uniform1i(u.uStageMode, options.stageMode);
 
     gl.uniform1f(u.uMasterStrength, adjustments.master_strength / 100);

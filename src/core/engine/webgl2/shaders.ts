@@ -72,11 +72,12 @@ uniform float uStraightenRad;  // radians
 uniform float uStraightenScale;// exact inscribed zoom factor
 uniform float uRotatedAspect;  // rotatedW / rotatedH
 
-// Color Management (Phase 2)
+// Color Management (Phase 2 & Phase 3 Log/HDR IDT)
 uniform int uInputColorSpace;  // 0 = sRGB, 1 = Display P3, 2 = Adobe RGB
 uniform int uOutputColorSpace; // 0 = sRGB, 1 = Display P3, 2 = Adobe RGB
 uniform int uSoftProofMode;    // 0 = Off, 1 = sRGB, 2 = Display P3, 3 = Adobe RGB
 uniform float uShowGamutWarning;
+uniform int uInputProfile;     // 0=standard, 1=rec709, 2=apple_log, 3=s_log3, 4=c_log3, 5=d_log_m, 6=hlg, 7=pq
 
 // Pipeline Stage Control
 uniform int uStageMode; // 0 = Complete single-pass, 1 = Pass 1 only (stops after 3D LUT, before spatial/grain)
@@ -188,6 +189,105 @@ vec3 linearSrgbToP3(vec3 c) {
     0.0331941989 * c.r + 0.9668058011 * c.g,
     0.0170826307 * c.r + 0.0723974407 * c.g + 0.9105199286 * c.b
   );
+}
+
+// --- Phase 3: Camera Log & HDR Input Device Transforms (IDT) ---
+vec3 linearRec2020ToRec709(vec3 c) {
+  return vec3(
+    1.6604910 * c.r - 0.5876411 * c.g - 0.0728499 * c.b,
+    -0.1245505 * c.r + 1.1328999 * c.g - 0.0083494 * c.b,
+    -0.0181508 * c.r - 0.1005789 * c.g + 1.1187297 * c.b
+  );
+}
+
+vec3 linearSGamut3CineToRec709(vec3 c) {
+  return vec3(
+    1.6269474 * c.r - 0.5401385 * c.g - 0.0868089 * c.b,
+    -0.1785155 * c.r + 1.4179409 * c.g - 0.2394254 * c.b,
+    -0.0444361 * c.r - 0.1959200 * c.g + 1.2403561 * c.b
+  );
+}
+
+vec3 linearCinemaGamutToRec709(vec3 c) {
+  return vec3(
+    1.9238613 * c.r - 0.7987607 * c.g - 0.1251006 * c.b,
+    -0.2043108 * c.r + 1.4958985 * c.g - 0.2915877 * c.b,
+    -0.0236850 * c.r - 0.4201270 * c.g + 1.4438120 * c.b
+  );
+}
+
+float rec709ToLinear1(float x) {
+  float c = max(0.0, x);
+  return c < 0.081 ? c / 4.5 : pow((c + 0.099) / 1.099, 1.0 / 0.45);
+}
+
+float appleLogToLinear1(float p) {
+  if (p >= 0.20846995) return exp2((p - 0.69336945) / 0.08550479) - 0.00964052;
+  if (p >= 0.0) return sqrt(p / 47.28711236) - 0.05641088;
+  return -0.05641088;
+}
+
+float sLog3ToLinear1(float x) {
+  float cut = 171.2102946929 / 1023.0;
+  if (x >= cut) return pow(10.0, (x * 1023.0 - 420.0) / 261.5) * 0.19 - 0.01;
+  return (x * 1023.0 - 95.0) * 0.01125 / (171.2102946929 - 95.0);
+}
+
+float cLog3ToLinear1(float x) {
+  if (x < 0.09746547) return -(pow(10.0, (0.12783901 - x) / 0.36726845) - 1.0) / 14.98325;
+  if (x <= 0.15277891) return (x - 0.12512219) / 1.9754798;
+  return (pow(10.0, (x - 0.12267545) / 0.36726845) - 1.0) / 14.98325;
+}
+
+float dLogMToLinear1(float x) {
+  if (x <= 0.14) return (x - 0.0929) / 6.025;
+  return (pow(10.0, (x - 0.584555) / 0.256663) - 0.0108) / 0.9892;
+}
+
+float hlgToLinear1(float x) {
+  float c = max(0.0, x);
+  if (c <= 0.5) return (c * c) / 3.0;
+  return (exp((c - 0.55991073) / 0.17883277) + 0.28466892) / 12.0;
+}
+
+float pqToLinearSdrRef1(float x) {
+  float c = clamp(x, 0.0, 1.0);
+  float p = pow(c, 1.0 / 78.84375);
+  float num = max(p - 0.8359375, 0.0);
+  float den = max(18.8515625 - 18.6875 * p, 1e-6);
+  return pow(num / den, 1.0 / 0.1593017578125) * (10000.0 / 203.0);
+}
+
+vec3 filmicToneMap(vec3 c) {
+  vec3 v = max(c, vec3(0.0)) * 0.78;
+  return clamp((v * (2.51 * v + 0.03)) / (v * (2.43 * v + 0.59) + 0.14), 0.0, 1.0);
+}
+
+vec3 applyInputProfileIdt(vec3 enc, int profile) {
+  if (profile == 1) {
+    return vec3(rec709ToLinear1(enc.r), rec709ToLinear1(enc.g), rec709ToLinear1(enc.b));
+  } else if (profile == 2) {
+    vec3 lin = max(vec3(appleLogToLinear1(enc.r), appleLogToLinear1(enc.g), appleLogToLinear1(enc.b)), vec3(0.0));
+    return filmicToneMap(linearRec2020ToRec709(lin));
+  } else if (profile == 3) {
+    vec3 lin = max(vec3(sLog3ToLinear1(enc.r), sLog3ToLinear1(enc.g), sLog3ToLinear1(enc.b)), vec3(0.0));
+    return filmicToneMap(linearSGamut3CineToRec709(lin));
+  } else if (profile == 4) {
+    vec3 lin = max(vec3(cLog3ToLinear1(enc.r), cLog3ToLinear1(enc.g), cLog3ToLinear1(enc.b)), vec3(0.0));
+    return filmicToneMap(linearCinemaGamutToRec709(lin));
+  } else if (profile == 5) {
+    vec3 lin = max(vec3(dLogMToLinear1(enc.r), dLogMToLinear1(enc.g), dLogMToLinear1(enc.b)), vec3(0.0));
+    return filmicToneMap(lin);
+  } else if (profile == 6) {
+    vec3 lin = vec3(hlgToLinear1(enc.r), hlgToLinear1(enc.g), hlgToLinear1(enc.b));
+    float y = max(1e-6, dot(lin, vec3(0.2627, 0.6780, 0.0593)));
+    lin *= pow(y, 0.2) * 1.45;
+    return filmicToneMap(linearRec2020ToRec709(lin));
+  } else if (profile == 7) {
+    vec3 lin = vec3(pqToLinearSdrRef1(enc.r), pqToLinearSdrRef1(enc.g), pqToLinearSdrRef1(enc.b));
+    return filmicToneMap(linearRec2020ToRec709(lin));
+  }
+  return uInputColorSpace == 2 ? adobeToLinear(enc) : srgbToLinear(enc);
 }
 
 float luma709(vec3 c) {
@@ -424,8 +524,9 @@ void main() {
     return;
   }
 
-  // Stage 1 & 2: Linear Working Space
+  // Stage 1 & 2: Linear Working Space (including Phase 3 Camera Log / HDR IDT)
   bool hasLinearOps =
+    uInputProfile > 0 ||
     abs(uExposureEv) > 1e-4 ||
     abs(uTemperature) > 1e-4 ||
     abs(uTint) > 1e-4 ||
@@ -438,7 +539,9 @@ void main() {
   vec3 srgb = origSrgb;
 
   if (hasLinearOps) {
-    vec3 lin = uInputColorSpace == 2 ? adobeToLinear(origSrgb) : srgbToLinear(origSrgb);
+    vec3 lin = uInputProfile > 0
+      ? applyInputProfileIdt(origSrgb, uInputProfile)
+      : (uInputColorSpace == 2 ? adobeToLinear(origSrgb) : srgbToLinear(origSrgb));
 
     if (abs(uExposureEv) > 1e-4) {
       lin *= exp2(uExposureEv);

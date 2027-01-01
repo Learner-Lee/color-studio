@@ -8,6 +8,7 @@ import { createDefaultAdjustments, isIdentityCurve } from '../../cgp/defaults';
 import { buildCurveLutRGBA32F, CURVE_LUT_SIZE } from '../../color/spline';
 import { ParsedCubeLut } from '../../color/cubeLut';
 import { computeStraightenScale, computeTransformedDimensions } from '../../color/colorMath';
+import { inputProfileToShaderIndex } from '../../color/logProfiles';
 import { computeHistogramFromRgba } from '../HistogramEngine';
 import {
   EngineCapabilities,
@@ -282,11 +283,17 @@ export class WebGPUBackend implements RenderBackend {
     height: number,
     colorSpace: WorkingColorSpace = 'srgb',
   ): void {
+    const sameDims =
+      Boolean(this.sourceTex) &&
+      this.sourceWidth === width &&
+      this.sourceHeight === height &&
+      this.sourceColorSpace === colorSpace;
+
     this.sourceWidth = width;
     this.sourceHeight = height;
     this.sourceColorSpace = colorSpace;
 
-    if (this.capabilities.displayP3Canvas) {
+    if (!sameDims && this.capabilities.displayP3Canvas) {
       try {
         this.context.configure({
           device: this.device,
@@ -299,12 +306,16 @@ export class WebGPUBackend implements RenderBackend {
       }
     }
 
-    this.sourceTex?.destroy();
-    this.sourceTex = this.device.createTexture({
-      size: [width, height, 1],
-      format: 'rgba8unorm',
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
-    });
+    if (!sameDims) {
+      this.sourceTex?.destroy();
+      this.sourceTex = this.device.createTexture({
+        size: [width, height, 1],
+        format: 'rgba8unorm',
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
+      });
+    }
+
+    if (!this.sourceTex) return;
 
     if (source instanceof ImageData) {
       this.device.queue.writeTexture(
@@ -476,8 +487,11 @@ export class WebGPUBackend implements RenderBackend {
     // lutDomainMax + grain
     const dMax = useLut && lutToUse ? lutToUse.domainMax : [1, 1, 1];
     f[o++] = dMax[0]; f[o++] = dMax[1]; f[o++] = dMax[2]; f[o++] = adjustments.details.grain / 100;
-    // extra
-    f[o++] = adjustments.details.grain_size / 100; f[o++] = 0; f[o++] = 0; f[o++] = 0;
+    // extra: (grainSize, inputProfile, 0, 0)
+    f[o++] = adjustments.details.grain_size / 100;
+    f[o++] = inputProfileToShaderIndex(adjustments.input_profile);
+    f[o++] = 0;
+    f[o++] = 0;
 
     return { buffer: f, useLut };
   }

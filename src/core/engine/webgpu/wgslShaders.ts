@@ -25,7 +25,7 @@ struct GradingUniforms {
   lutMeta: vec4<f32>,          // (lutStrength, bypassGrade, showClipping, sharpness)
   lutDomainMin: vec4<f32>,     // (r, g, b, vignette)
   lutDomainMax: vec4<f32>,     // (r, g, b, grain)
-  extra: vec4<f32>,            // (grainSize, 0, 0, 0)
+  extra: vec4<f32>,            // (grainSize, inputProfile, 0, 0)
 };
 
 @group(0) @binding(0) var<uniform> u: GradingUniforms;
@@ -106,6 +106,104 @@ fn linearSrgbToP3(c: vec3<f32>) -> vec3<f32> {
     0.0331941989 * c.r + 0.9668058011 * c.g,
     0.0170826307 * c.r + 0.0723974407 * c.g + 0.9105199286 * c.b
   );
+}
+
+fn linearRec2020ToRec709(c: vec3<f32>) -> vec3<f32> {
+  return vec3<f32>(
+    1.6604910 * c.r - 0.5876411 * c.g - 0.0728499 * c.b,
+    -0.1245505 * c.r + 1.1328999 * c.g - 0.0083494 * c.b,
+    -0.0181508 * c.r - 0.1005789 * c.g + 1.1187297 * c.b
+  );
+}
+
+fn linearSGamut3CineToRec709(c: vec3<f32>) -> vec3<f32> {
+  return vec3<f32>(
+    1.6269474 * c.r - 0.5401385 * c.g - 0.0868089 * c.b,
+    -0.1785155 * c.r + 1.4179409 * c.g - 0.2394254 * c.b,
+    -0.0444361 * c.r - 0.1959200 * c.g + 1.2403561 * c.b
+  );
+}
+
+fn linearCinemaGamutToRec709(c: vec3<f32>) -> vec3<f32> {
+  return vec3<f32>(
+    1.9238613 * c.r - 0.7987607 * c.g - 0.1251006 * c.b,
+    -0.2043108 * c.r + 1.4958985 * c.g - 0.2915877 * c.b,
+    -0.0236850 * c.r - 0.4201270 * c.g + 1.4438120 * c.b
+  );
+}
+
+fn rec709ToLinear1(x: f32) -> f32 {
+  let c = max(0.0, x);
+  return select(pow((c + 0.099) / 1.099, 1.0 / 0.45), c / 4.5, c < 0.081);
+}
+
+fn appleLogToLinear1(p: f32) -> f32 {
+  if (p >= 0.20846995) { return exp2((p - 0.69336945) / 0.08550479) - 0.00964052; }
+  if (p >= 0.0) { return sqrt(p / 47.28711236) - 0.05641088; }
+  return -0.05641088;
+}
+
+fn sLog3ToLinear1(x: f32) -> f32 {
+  let cut = 171.2102946929 / 1023.0;
+  if (x >= cut) { return pow(10.0, (x * 1023.0 - 420.0) / 261.5) * 0.19 - 0.01; }
+  return (x * 1023.0 - 95.0) * 0.01125 / (171.2102946929 - 95.0);
+}
+
+fn cLog3ToLinear1(x: f32) -> f32 {
+  if (x < 0.09746547) { return -(pow(10.0, (0.12783901 - x) / 0.36726845) - 1.0) / 14.98325; }
+  if (x <= 0.15277891) { return (x - 0.12512219) / 1.9754798; }
+  return (pow(10.0, (x - 0.12267545) / 0.36726845) - 1.0) / 14.98325;
+}
+
+fn dLogMToLinear1(x: f32) -> f32 {
+  if (x <= 0.14) { return (x - 0.0929) / 6.025; }
+  return (pow(10.0, (x - 0.584555) / 0.256663) - 0.0108) / 0.9892;
+}
+
+fn hlgToLinear1(x: f32) -> f32 {
+  let c = max(0.0, x);
+  if (c <= 0.5) { return (c * c) / 3.0; }
+  return (exp((c - 0.55991073) / 0.17883277) + 0.28466892) / 12.0;
+}
+
+fn pqToLinearSdrRef1(x: f32) -> f32 {
+  let c = clamp(x, 0.0, 1.0);
+  let p = pow(c, 1.0 / 78.84375);
+  let num = max(p - 0.8359375, 0.0);
+  let den = max(18.8515625 - 18.6875 * p, 1e-6);
+  return pow(num / den, 1.0 / 0.1593017578125) * (10000.0 / 203.0);
+}
+
+fn filmicToneMap(c: vec3<f32>) -> vec3<f32> {
+  let v = max(c, vec3<f32>(0.0)) * 0.78;
+  return clamp((v * (2.51 * v + vec3<f32>(0.03))) / (v * (2.43 * v + vec3<f32>(0.59)) + vec3<f32>(0.14)), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+fn applyInputProfileIdt(enc: vec3<f32>, profile: i32, inCS: i32) -> vec3<f32> {
+  if (profile == 1) {
+    return vec3<f32>(rec709ToLinear1(enc.r), rec709ToLinear1(enc.g), rec709ToLinear1(enc.b));
+  } else if (profile == 2) {
+    let lin = max(vec3<f32>(appleLogToLinear1(enc.r), appleLogToLinear1(enc.g), appleLogToLinear1(enc.b)), vec3<f32>(0.0));
+    return filmicToneMap(linearRec2020ToRec709(lin));
+  } else if (profile == 3) {
+    let lin = max(vec3<f32>(sLog3ToLinear1(enc.r), sLog3ToLinear1(enc.g), sLog3ToLinear1(enc.b)), vec3<f32>(0.0));
+    return filmicToneMap(linearSGamut3CineToRec709(lin));
+  } else if (profile == 4) {
+    let lin = max(vec3<f32>(cLog3ToLinear1(enc.r), cLog3ToLinear1(enc.g), cLog3ToLinear1(enc.b)), vec3<f32>(0.0));
+    return filmicToneMap(linearCinemaGamutToRec709(lin));
+  } else if (profile == 5) {
+    let lin = max(vec3<f32>(dLogMToLinear1(enc.r), dLogMToLinear1(enc.g), dLogMToLinear1(enc.b)), vec3<f32>(0.0));
+    return filmicToneMap(lin);
+  } else if (profile == 6) {
+    var lin = vec3<f32>(hlgToLinear1(enc.r), hlgToLinear1(enc.g), hlgToLinear1(enc.b));
+    let y = max(1e-6, dot(lin, vec3<f32>(0.2627, 0.6780, 0.0593)));
+    lin *= pow(y, 0.2) * 1.45;
+    return filmicToneMap(linearRec2020ToRec709(lin));
+  } else if (profile == 7) {
+    let lin = vec3<f32>(pqToLinearSdrRef1(enc.r), pqToLinearSdrRef1(enc.g), pqToLinearSdrRef1(enc.b));
+    return filmicToneMap(linearRec2020ToRec709(lin));
+  }
+  return select(srgbToLinear(enc), adobeToLinear(enc), inCS == 2);
 }
 
 fn luma709(c: vec3<f32>) -> f32 {
@@ -349,6 +447,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   }
 
   let inCS = i32(round(u.colorMgmt.x));
+  let inputProfile = i32(round(u.extra.y));
   let exposureEv = u.lightA.y;
   let contrast = u.lightA.z;
   let highlights = u.lightA.w;
@@ -363,6 +462,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   let saturation = u.colorB.x;
 
   let hasLinearOps =
+    inputProfile > 0 ||
     abs(exposureEv) > 1e-4 || abs(temperature) > 1e-4 || abs(tint) > 1e-4 ||
     abs(highlights) > 1e-4 || abs(shadows) > 1e-4 || abs(whites) > 1e-4 ||
     abs(blacks) > 1e-4 || abs(brilliance) > 1e-4;
@@ -370,7 +470,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   var srgb = origSrgb;
 
   if (hasLinearOps) {
-    var lin = select(srgbToLinear(origSrgb), adobeToLinear(origSrgb), inCS == 2);
+    var lin = select(
+      select(srgbToLinear(origSrgb), adobeToLinear(origSrgb), inCS == 2),
+      applyInputProfileIdt(origSrgb, inputProfile, inCS),
+      inputProfile > 0
+    );
 
     if (abs(exposureEv) > 1e-4) {
       lin *= exp2(exposureEv);
