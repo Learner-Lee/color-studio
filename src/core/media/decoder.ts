@@ -1,4 +1,5 @@
 import { inspectMediaFile, MediaMetadata, sniffImageFormat } from './metadata';
+import { decodeCameraRaw } from './rawDecoder';
 
 export interface DecodedMedia {
   originalCanvas: HTMLCanvasElement;
@@ -7,7 +8,7 @@ export interface DecodedMedia {
   originalHeight: number;
   proxyWidth: number;
   proxyHeight: number;
-  decodePath: 'native' | 'libheif-wasm';
+  decodePath: 'native' | 'libheif-wasm' | 'libraw-wasm';
   metadata: MediaMetadata;
   blob: Blob;
 }
@@ -152,39 +153,71 @@ export async function decodeImageFile(
   blob: Blob,
   fileName: string,
   proxyMaxEdge = 1800,
+  onProgress?: (stage: string) => void,
 ): Promise<DecodedMedia> {
   const headerSlice = new Uint8Array(await blob.slice(0, 64).arrayBuffer());
   const format = sniffImageFormat(headerSlice, fileName, blob.type || '');
 
-  if (format === 'raw') {
-    throw new Error(
-      `检测到相机 RAW 文件（${fileName}）。Phase 1 支持 JPEG / PNG / WebP / HEIC；真正的 LibRaw WASM 原始 RAW 解码将在 Phase 2 推出，当前不会用内嵌缩略图冒充处理。`,
-    );
-  }
-
   let decoded: { canvas: HTMLCanvasElement; width: number; height: number };
-  let decodePath: 'native' | 'libheif-wasm' = 'native';
+  let decodePath: 'native' | 'libheif-wasm' | 'libraw-wasm' = 'native';
+  let rawExtraMeta: Awaited<ReturnType<typeof decodeCameraRaw>> | null = null;
 
-  try {
-    decoded = await decodeNative(blob);
-  } catch (nativeErr) {
-    if (format === 'heic') {
-      try {
-        decoded = await decodeHeicWithWasm(blob);
-        decodePath = 'libheif-wasm';
-      } catch (wasmErr) {
-        const msg = wasmErr instanceof Error ? wasmErr.message : String(wasmErr);
-        throw new Error(`HEIC 解码失败（原生与 libheif WASM 均未成功）：${msg}`);
+  if (format === 'raw') {
+    rawExtraMeta = await decodeCameraRaw(blob, {
+      outputColorSpace: 'srgb',
+      onProgress,
+    });
+    decoded = {
+      canvas: rawExtraMeta.canvas,
+      width: rawExtraMeta.width,
+      height: rawExtraMeta.height,
+    };
+    decodePath = 'libraw-wasm';
+  } else {
+    try {
+      decoded = await decodeNative(blob);
+    } catch (nativeErr) {
+      if (format === 'heic') {
+        try {
+          onProgress?.('正在按需加载 libheif WASM 解码 HEIC...');
+          decoded = await decodeHeicWithWasm(blob);
+          decodePath = 'libheif-wasm';
+        } catch (wasmErr) {
+          const msg = wasmErr instanceof Error ? wasmErr.message : String(wasmErr);
+          throw new Error(`HEIC 解码失败（原生与 libheif WASM 均未成功）：${msg}`);
+        }
+      } else {
+        const msg = nativeErr instanceof Error ? nativeErr.message : '不支持的格式或文件已损坏';
+        throw new Error(`图片解码失败（${fileName}）：${msg}`);
       }
-    } else {
-      const msg = nativeErr instanceof Error ? nativeErr.message : '不支持的格式或文件已损坏';
-      throw new Error(`图片解码失败（${fileName}）：${msg}`);
     }
   }
 
   const metadata = await inspectMediaFile(blob, fileName, decoded.width, decoded.height);
   if (decodePath === 'libheif-wasm') {
     metadata.notices.unshift('已通过本地 libheif WASM 引擎完成 HEIC 解码（纯前端，未上传文件）。');
+  } else if (decodePath === 'libraw-wasm' && rawExtraMeta) {
+    metadata.format = 'raw';
+    metadata.colorSpace = rawExtraMeta.outputColorSpace;
+    metadata.cameraMake = metadata.cameraMake || rawExtraMeta.meta.make;
+    metadata.cameraModel = metadata.cameraModel || rawExtraMeta.meta.model;
+    metadata.lensModel = metadata.lensModel || rawExtraMeta.meta.lens;
+    metadata.iso = metadata.iso || (rawExtraMeta.meta.iso ? Math.round(rawExtraMeta.meta.iso) : undefined);
+    if (!metadata.aperture && rawExtraMeta.meta.aperture) {
+      metadata.aperture = `f/${Number(rawExtraMeta.meta.aperture.toFixed(1))}`;
+    }
+    if (!metadata.focalLength && rawExtraMeta.meta.focalLength) {
+      metadata.focalLength = `${Math.round(rawExtraMeta.meta.focalLength)}mm`;
+    }
+    if (!metadata.shutterSpeed && rawExtraMeta.meta.shutter) {
+      const sh = rawExtraMeta.meta.shutter;
+      metadata.shutterSpeed = sh >= 1 ? `${Number(sh.toFixed(1))}s` : `1/${Math.round(1 / sh)}s`;
+    }
+    metadata.notices.unshift(
+      rawExtraMeta.halfSizeUsed
+        ? '已通过 LibRaw WASM Web Worker 完成真实 RAW 传感器半尺寸去马赛克解码（内存保护模式，未使用内嵌预览图）。'
+        : '已通过 LibRaw WASM Web Worker 完成全分辨率真实 RAW 传感器 AHD 去马赛克解码（纯前端，未使用内嵌 JPEG 预览图）。',
+    );
   }
 
   // Adaptive proxy size for high-MP mobile files

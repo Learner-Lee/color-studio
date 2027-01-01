@@ -551,6 +551,8 @@ export const GradingViewport: React.FC<GradingViewportProps> = ({
             <span className="rounded-md bg-white/5 px-2 py-0.5 font-mono">PNG</span>
             <span className="rounded-md bg-white/5 px-2 py-0.5 font-mono">WebP</span>
             <span className="rounded-md bg-white/5 px-2 py-0.5 font-mono">HEIC</span>
+            <span className="rounded-md bg-amber-500/10 px-2 py-0.5 font-mono text-amber-300/90">DNG / ProRAW</span>
+            <span className="rounded-md bg-amber-500/10 px-2 py-0.5 font-mono text-amber-300/90">ARW / CR2 / CR3 / NEF / RAF</span>
           </div>
           <div className="mt-3 flex items-center gap-1 text-[11px] text-emerald-400/90">
             <ShieldCheck className="h-3.5 w-3.5" />

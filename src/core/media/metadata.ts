@@ -35,13 +35,41 @@ const RAW_EXTENSIONS = new Set([
   'cr2',
   'cr3',
   'nef',
+  'nrw',
   'raf',
   'rw2',
   'orf',
   'pef',
   'srw',
   'iiq',
+  '3fr',
+  'erf',
+  'kdc',
+  'mos',
+  'mrw',
+  'sr2',
+  'srf',
+  'x3f',
 ]);
+
+export const SUPPORTED_IMAGE_EXTENSIONS = [
+  '.jpg',
+  '.jpeg',
+  '.png',
+  '.webp',
+  '.heic',
+  '.heif',
+  '.dng',
+  '.arw',
+  '.cr2',
+  '.cr3',
+  '.nef',
+  '.raf',
+  '.rw2',
+  '.orf',
+  '.pef',
+  '.srw',
+];
 
 export function sniffImageFormat(bytes: Uint8Array, fileName: string, mimeType: string): DetectedImageFormat {
   const ext = fileName.split('.').pop()?.toLowerCase() ?? '';
@@ -74,9 +102,14 @@ export function sniffImageFormat(bytes: Uint8Array, fileName: string, mimeType: 
   }
   if (bytes.length >= 12 && bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70) {
     const brand = String.fromCharCode(bytes[8], bytes[9], bytes[10], bytes[11]);
+    if (brand === 'crx ') return 'raw'; // Canon CR3 ISOBMFF
     if (['heic', 'heix', 'hevc', 'hevx', 'mif1', 'msf1', 'heim', 'heis'].includes(brand)) {
       return 'heic';
     }
+  }
+  // Fujifilm RAF magic "FUJIFILMCCD-RAW"
+  if (bytes.length >= 15 && String.fromCharCode(...bytes.subarray(0, 8)) === 'FUJIFILM') {
+    return 'raw';
   }
   if (ext === 'heic' || ext === 'heif' || /heic|heif/i.test(mimeType)) return 'heic';
   if (ext === 'jpg' || ext === 'jpeg' || mimeType === 'image/jpeg') return 'jpeg';

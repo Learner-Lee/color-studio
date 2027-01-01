@@ -171,11 +171,11 @@ export const StudioApp: React.FC = () => {
       className="flex h-[100dvh] w-full flex-col overflow-hidden bg-[#0b0c10] text-zinc-100"
       data-testid="studio-app"
     >
-      {/* Hidden File Picker (explicitly supports JPEG, PNG, WebP, HEIC/HEIF) */}
+      {/* Hidden File Picker (supports JPEG, PNG, WebP, HEIC/HEIF, and real LibRaw WASM camera RAW/ProRAW) */}
       <input
         ref={fileInputRef}
         type="file"
-        accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.jpg,.jpeg,.png,.webp,.heic,.heif"
+        accept="image/jpeg,image/png,image/webp,image/heic,image/heif,image/x-adobe-dng,.jpg,.jpeg,.png,.webp,.heic,.heif,.dng,.arw,.cr2,.cr3,.nef,.nrw,.raf,.rw2,.orf,.pef,.srw"
         onChange={handleFileChange}
         className="hidden"
         data-testid="file-import-input"
@@ -205,7 +205,7 @@ export const StudioApp: React.FC = () => {
                 ColorStudio
               </span>
               <span className="hidden shrink-0 whitespace-nowrap rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-300 sm:inline">
-                CGP 1.0
+                CGP 1.1
               </span>
             </div>
             {media && (
