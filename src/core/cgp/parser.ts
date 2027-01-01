@@ -11,7 +11,9 @@ import {
   GradingRecommendation,
   HSL_COLOR_KEYS,
   HslColorKey,
+  INPUT_COLOR_PROFILE_KEYS,
   ImageAnalysis,
+  InputColorProfile,
   LutInputSpace,
   ParameterRangeSpec,
 } from './types';
@@ -49,6 +51,9 @@ const colorWheelSchema = z.object({
 
 export const adjustmentsSchema = z.object({
   master_strength: z.number().min(0).max(100),
+  input_profile: z
+    .enum(['standard', 'rec709', 'apple_log', 's_log3', 'c_log3', 'd_log_m', 'hlg', 'pq'])
+    .default('standard'),
   light: z.object({
     exposure_ev: z.number().min(-4).max(4),
     contrast: z.number().min(-100).max(100),
@@ -146,6 +151,14 @@ export const cgpDocumentSchema = z.object({
       camera_model: z.string().max(80).optional(),
       has_hdr_gain_map: z.boolean().optional(),
       media_type: z.enum(['photo', 'video']).optional(),
+      duration_sec: z.number().nonnegative().optional(),
+      fps: z.number().positive().optional(),
+      video_codec: z.string().max(60).optional(),
+      audio_codec: z.string().max(60).optional(),
+      input_profile: z
+        .enum(['standard', 'rec709', 'apple_log', 's_log3', 'c_log3', 'd_log_m', 'hlg', 'pq'])
+        .optional(),
+      keyframe_count: z.number().int().positive().optional(),
     })
     .optional(),
   analysis: analysisSchema,
@@ -713,6 +726,47 @@ export function normalizeAdjustments(
   }
 
   // LUT
+  if (raw.input_profile !== undefined || raw.log_profile !== undefined) {
+    const rawProf = String(raw.input_profile ?? raw.log_profile ?? '')
+      .trim()
+      .toLowerCase()
+      .replace(/[-\s]+/g, '_');
+    const profileAliasMap: Record<string, InputColorProfile> = {
+      srgb: 'standard',
+      auto: 'standard',
+      bt709: 'rec709',
+      rec_709: 'rec709',
+      applelog: 'apple_log',
+      slog3: 's_log3',
+      sony_slog3: 's_log3',
+      clog3: 'c_log3',
+      canon_log3: 'c_log3',
+      dlogm: 'd_log_m',
+      dlog_m: 'd_log_m',
+      d_log: 'd_log_m',
+      bt2100_hlg: 'hlg',
+      hdr10: 'pq',
+      st2084: 'pq',
+    };
+    const mapped = (profileAliasMap[rawProf] ?? rawProf) as InputColorProfile;
+    if (INPUT_COLOR_PROFILE_KEYS.includes(mapped)) {
+      if (raw.input_profile === undefined || rawProf in profileAliasMap) {
+        warnings.push({
+          path: `${prefix}.input_profile`,
+          code: 'alias',
+          message: `已将输入色彩配置 "${rawProf}" 映射为 input_profile: "${mapped}"。`,
+        });
+      }
+      out.input_profile = mapped;
+    } else if (rawProf) {
+      warnings.push({
+        path: `${prefix}.input_profile`,
+        code: 'ignored',
+        message: `未知输入色彩配置 "${rawProf}"，已回退为 standard。`,
+      });
+    }
+  }
+
   if (isRecord(raw.lut) && typeof raw.lut.id === 'string' && raw.lut.id.trim()) {
     const inputSpaceRaw = typeof raw.lut.input_space === 'string' ? raw.lut.input_space : 'srgb';
     const inputSpace: LutInputSpace = LUT_INPUT_SPACES.includes(inputSpaceRaw as LutInputSpace)

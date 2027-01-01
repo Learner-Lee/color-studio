@@ -149,6 +149,7 @@ export function createDefaultDetails(): DetailsAdjustments {
 export function createDefaultAdjustments(): GradingAdjustments {
   return {
     master_strength: 100,
+    input_profile: 'standard',
     light: createDefaultLight(),
     color: createDefaultColor(),
     hsl: createDefaultHsl(),
@@ -173,6 +174,7 @@ export function createDefaultTransform(): TransformAdjustments {
 export function cloneAdjustments(adj: GradingAdjustments): GradingAdjustments {
   return {
     master_strength: adj.master_strength,
+    input_profile: adj.input_profile ?? 'standard',
     light: { ...adj.light },
     color: { ...adj.color },
     hsl: {
@@ -223,6 +225,9 @@ export function mergeAdjustments(
   if (partial.master_strength !== undefined) {
     out.master_strength = partial.master_strength;
   }
+  if (partial.input_profile !== undefined) {
+    out.input_profile = partial.input_profile;
+  }
   if (partial.light) {
     Object.assign(out.light, partial.light);
   }
@@ -269,6 +274,7 @@ export function isIdentityCurve(points: CurvePoint[]): boolean {
 
 export function isIdentityAdjustments(adj: GradingAdjustments): boolean {
   const def = createDefaultAdjustments();
+  if ((adj.input_profile ?? 'standard') !== 'standard') return false;
   if (adj.lut && adj.lut.strength > 0) return false;
   for (const k of Object.keys(def.light) as Array<keyof LightAdjustments>) {
     if (Math.abs(adj.light[k] - def.light[k]) > 1e-5) return false;
@@ -331,6 +337,9 @@ export function toSparseAdjustments(adj: GradingAdjustments): PartialGradingAdju
 
   if (Math.abs(adj.master_strength - def.master_strength) > 1e-4) {
     sparse.master_strength = roundNum(adj.master_strength, 1);
+  }
+  if (adj.input_profile && adj.input_profile !== 'standard') {
+    sparse.input_profile = adj.input_profile;
   }
 
   const light: Partial<LightAdjustments> = {};

@@ -1,6 +1,27 @@
-export const CGP_SCHEMA_VERSION = '1.1.0' as const;
-export const CGP_PIPELINE_VERSION = '2.0' as const;
-export const CGP_CAPABILITY_PROFILE = 'phase2-photo-v2' as const;
+export const CGP_SCHEMA_VERSION = '1.2.0' as const;
+export const CGP_PIPELINE_VERSION = '3.0' as const;
+export const CGP_CAPABILITY_PROFILE = 'phase3-photo-video-v3' as const;
+
+export type InputColorProfile =
+  | 'standard'
+  | 'rec709'
+  | 'apple_log'
+  | 's_log3'
+  | 'c_log3'
+  | 'd_log_m'
+  | 'hlg'
+  | 'pq';
+
+export const INPUT_COLOR_PROFILE_KEYS: readonly InputColorProfile[] = [
+  'standard',
+  'rec709',
+  'apple_log',
+  's_log3',
+  'c_log3',
+  'd_log_m',
+  'hlg',
+  'pq',
+] as const;
 
 export type HslColorKey =
   | 'red'
@@ -109,6 +130,7 @@ export interface LutAdjustment {
 
 export interface GradingAdjustments {
   master_strength: number; // 0 .. 100
+  input_profile: InputColorProfile;
   light: LightAdjustments;
   color: ColorAdjustments;
   hsl: HslAdjustments;
@@ -120,6 +142,7 @@ export interface GradingAdjustments {
 
 export interface PartialGradingAdjustments {
   master_strength?: number;
+  input_profile?: InputColorProfile;
   light?: Partial<LightAdjustments>;
   color?: Partial<ColorAdjustments>;
   hsl?: Partial<Record<HslColorKey, Partial<HslBandAdjustment>>>;
@@ -172,6 +195,12 @@ export interface SourceContext {
   camera_model?: string;
   has_hdr_gain_map?: boolean;
   media_type?: 'photo' | 'video';
+  duration_sec?: number;
+  fps?: number;
+  video_codec?: string;
+  audio_codec?: string;
+  input_profile?: InputColorProfile;
+  keyframe_count?: number;
 }
 
 export interface ImageAnalysis {

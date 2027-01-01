@@ -20,6 +20,7 @@ export interface PromptBuildOptions {
   currentAdjustments?: GradingAdjustments;
   sourceContext?: SourceContext;
   recommendationCount?: number;
+  crossShotConsistency?: boolean;
 }
 
 export const STYLE_QUICK_CHIPS: string[] = [
@@ -48,7 +49,18 @@ export const REFINE_QUICK_CHIPS: string[] = [
 function formatSourceContext(ctx?: SourceContext): string {
   if (!ctx) return '';
   const parts: string[] = [];
+  if (ctx.media_type === 'video') parts.push('素材类型：视频关键帧拼图（Contact Sheet）');
   if (ctx.width && ctx.height) parts.push(`分辨率 ${ctx.width}×${ctx.height}`);
+  if (ctx.duration_sec) parts.push(`时长 ${ctx.duration_sec.toFixed(1)}s`);
+  if (ctx.fps) parts.push(`帧率 ${Math.round(ctx.fps * 10) / 10}fps`);
+  if (ctx.video_codec) parts.push(`视频编码 ${ctx.video_codec}`);
+  if (ctx.audio_codec) parts.push(`音轨 ${ctx.audio_codec}`);
+  if (ctx.input_profile && ctx.input_profile !== 'standard') {
+    parts.push(`输入色彩配置 / Log：${ctx.input_profile}（引擎已内置精确 IDT 转换）`);
+  }
+  if (ctx.keyframe_count) {
+    parts.push(`附带均匀抽取关键帧 ${ctx.keyframe_count} 张`);
+  }
   if (ctx.color_space) parts.push(`色彩空间 ${ctx.color_space}`);
   if (ctx.camera_make || ctx.camera_model) {
     parts.push(`拍摄设备 ${[ctx.camera_make, ctx.camera_model].filter(Boolean).join(' ')}`);
@@ -57,7 +69,7 @@ function formatSourceContext(ctx?: SourceContext): string {
     parts.push('原图含 HDR Gain Map（当前在 SDR 管线预览，请特别注意保护高光平滑过渡）');
   }
   if (parts.length === 0) return '';
-  return `\n【素材元信息（仅辅助判断，不会上传原图服务器）】\n- ${parts.join('；')}\n`;
+  return `\n【素材元信息（仅辅助判断，不会上传原图/原视频至服务器）】\n- ${parts.join('；')}\n`;
 }
 
 const CGP_ENGINE_SPEC_BLOCK = `
@@ -94,7 +106,10 @@ const CGP_ENGINE_SPEC_BLOCK = `
    - denoise: 0 .. 100（保边双边滤波降噪，夜景高 ISO 可用 15..45）
    - vignette: -100 .. +100（负值暗角，正值亮角）
    - grain: 0 .. 100（胶片颗粒强度），grain_size: 0 .. 100（颗粒粗细，默认 35）
-7. lut（可选，仅在明确需要内置 3D LUT 叠加时填写，否则省略）：
+7. input_profile（可选，相机 Log / HDR 输入色彩转换 IDT，默认 "standard" 可省略）：
+   - 可选："standard" | "rec709" | "apple_log" | "s_log3" | "c_log3" | "d_log_m" | "hlg" | "pq"
+   - 提示：若素材已识别为 Log/HDR 或画面呈典型灰片特征，可指定对应 input_profile，再叠加温和的创意微调。
+8. lut（可选，仅在明确需要内置 3D LUT 叠加时填写，否则省略）：
    - 内置 id 可选："kodak_coastal_2383" | "fuji_clean_air" | "cinematic_teal_amber" | "silver_tri_x"
    - 结构：{ "id": "...", "name": "...", "strength": 0..100, "input_space": "srgb" }
 `.trim();
@@ -151,16 +166,31 @@ JSON 结构模板：
 export function buildAiPrompt(options: PromptBuildOptions): string {
   const count = Math.min(5, Math.max(3, options.recommendationCount ?? 4));
   const ctxBlock = formatSourceContext(options.sourceContext);
+  const isVideo = options.sourceContext?.media_type === 'video';
+  const videoGuidance = isVideo
+    ? [
+        '【视频多帧与跨镜头色彩一致性要求】',
+        '- 你看到的是一张由视频关键帧拼接而成的 Contact Sheet，代表整段视频随时间变化的光线与构图。',
+        '- 请综合全部关键帧的亮度起伏、白平衡稳定度与肤色表现生成一套**全片通用、不会在亮暗镜头间引发闪烁或高光爆裂**的参数。',
+        options.crossShotConsistency
+          ? '- **跨镜头一致性优先**：请保持中性稳健的基调、温和的局部空间滤镜（clarity/dehaze 控制在适度区间）与可跨镜头复用的色轮/曲线关系。'
+          : '- 请在 cautions 中特别指出不同时间戳画面可能存在的曝光或色温波动。',
+        '',
+      ].join('\n')
+    : '';
 
   if (options.mode === 'smart_recommend') {
     return [
       '你是一名资深商业摄影师、电影调色师（Colorist）与数字影像色彩科学家。',
-      '请仔细分析我提供的这张原始照片，不要重新绘制或修改画面内容，只需通过非破坏性调色参数为它设计专业调色方案。',
+      isVideo
+        ? '请仔细分析我提供的视频关键帧拼图（Contact Sheet），不要重绘画面内容，只需通过非破坏性调色参数为整段视频设计专业电影调色方案。'
+        : '请仔细分析我提供的这张原始照片，不要重新绘制或修改画面内容，只需通过非破坏性调色参数为它设计专业调色方案。',
       ctxBlock,
+      videoGuidance,
       '【分析维度】',
       '请全面评估：拍摄场景、画面主体、曝光情况、光线方向与强度、高光与阴影细节、色彩分布、白平衡、人物肤色（如有）、画面氛围、动态范围以及原片存在的具体问题。',
       '',
-      `【推荐要求】请基于当前照片特点，给出 ${count} 套彼此有明显区分度的高品质自适应调色方案：`,
+      `【推荐要求】请基于当前${isVideo ? '视频多帧' : '照片'}特点，给出 ${count} 套彼此有明显区分度的高品质自适应调色方案：`,
       '1. 最佳推荐方案（recommended: true，最契合当前画面的高级感主推方案）',
       '2. 自然优化方案（克制真实、校正曝光/白平衡/通透度）',
       '3. 胶片/情绪风格方案（如胶片质感、日系清透、港风等适配当前画面的艺术风格）',
@@ -177,8 +207,9 @@ export function buildAiPrompt(options: PromptBuildOptions): string {
   if (options.mode === 'custom_style') {
     const intent = (options.styleRequest || '胶片质感，画面通透自然').trim();
     return [
-      '你是一名资深摄影调色师（Colorist）。请结合我提供的原始照片与我的目标风格需求，生成自适应的非破坏性调色方案。',
+      '你是一名资深摄影与影视调色师（Colorist）。请结合我提供的原始素材与我的目标风格需求，生成自适应的非破坏性调色方案。',
       ctxBlock,
+      videoGuidance,
       `【我的目标风格需求】\n「${intent}」`,
       '',
       '【任务要求】',
@@ -293,8 +324,8 @@ export function generateCgpJsonSchema(): Record<string, unknown> {
 
   return {
     $schema: 'https://json-schema.org/draft/2020-12/schema',
-    $id: 'https://ai-color-grading-studio.local/schemas/cgp-1.0.0.schema.json',
-    title: 'Color Grading Protocol (CGP) v1.0.0',
+    $id: `https://ai-color-grading-studio.local/schemas/cgp-${CGP_SCHEMA_VERSION}.schema.json`,
+    title: `Color Grading Protocol (CGP) v${CGP_SCHEMA_VERSION}`,
     type: 'object',
     required: ['schema_version', 'recommendations'],
     properties: {
@@ -335,6 +366,11 @@ export function generateCgpJsonSchema(): Record<string, unknown> {
               type: 'object',
               properties: {
                 master_strength: num(0, 100, 100),
+                input_profile: {
+                  type: 'string',
+                  enum: ['standard', 'rec709', 'apple_log', 's_log3', 'c_log3', 'd_log_m', 'hlg', 'pq'],
+                  default: 'standard',
+                },
                 light: {
                   type: 'object',
                   properties: {
