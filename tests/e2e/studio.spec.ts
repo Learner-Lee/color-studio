@@ -246,7 +246,16 @@ test.describe('AI Color Grading Studio — Real WebGL2 GPU & E2E Verification', 
         [1, 0.98],
       ];
       adj.color_wheels.shadows = { hue: 200, saturation: 18, luminance: 0 };
-      adj.details = { sharpness: 45, vignette: -30, grain: 25, grain_size: 40 };
+      adj.details = {
+        sharpness: 45,
+        clarity: 28,
+        texture: 22,
+        dehaze: 18,
+        denoise: 20,
+        vignette: -30,
+        grain: 25,
+        grain_size: 40,
+      };
 
       const tr = api.createDefaultTransform();
 

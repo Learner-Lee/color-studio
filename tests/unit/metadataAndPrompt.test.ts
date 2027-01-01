@@ -155,12 +155,14 @@ describe('Binary Metadata Writer, Format Sniffing, Prompt Engine & Histogram', (
         has_hdr_gain_map: true,
       },
     });
-    expect(pSmart).toContain('phase1-photo-v1');
+    expect(pSmart).toContain('phase2-photo-v2');
     expect(pSmart).toContain('display-p3');
     expect(pSmart).toContain('HDR Gain Map');
-    // Must not instruct AI to emit unimplemented Phase 2 fields
-    expect(pSmart).not.toContain('dehaze');
-    expect(pSmart).not.toContain('denoise');
+    // Phase 2 spatial convolution filters are now exposed and 100% implemented in GPU engine
+    expect(pSmart).toContain('clarity');
+    expect(pSmart).toContain('texture');
+    expect(pSmart).toContain('dehaze');
+    expect(pSmart).toContain('denoise');
 
     const pCustom = buildAiPrompt({ mode: 'custom_style', styleRequest: '港风胶片夜景' });
     expect(pCustom).toContain('港风胶片夜景');

@@ -64,6 +64,40 @@ export function linearDisplayP3ToSrgb(r: number, g: number, b: number): [number,
   ];
 }
 
+/** Exact Adobe RGB (1998) EOTF / OETF (gamma = 563 / 256 = 2.19921875) */
+export const ADOBE_RGB_GAMMA = 563 / 256;
+
+export function adobeRgbToLinear(c: number): number {
+  return Math.pow(Math.max(0, c), ADOBE_RGB_GAMMA);
+}
+
+export function linearToAdobeRgb(c: number): number {
+  return Math.pow(Math.max(0, c), 1 / ADOBE_RGB_GAMMA);
+}
+
+/** Exact D65 Linear Adobe RGB (1998) -> Linear sRGB */
+export function linearAdobeRgbToSrgb(r: number, g: number, b: number): [number, number, number] {
+  return [
+    1.3983557 * r - 0.3983557 * g,
+    g,
+    -0.042929 * g + 1.042929 * b,
+  ];
+}
+
+/** Exact D65 Linear sRGB -> Linear Adobe RGB (1998) */
+export function linearSrgbToAdobeRgb(r: number, g: number, b: number): [number, number, number] {
+  return [
+    0.7151256 * r + 0.2848744 * g,
+    g,
+    0.0411619 * g + 0.9588381 * b,
+  ];
+}
+
+/** Checks if a linear RGB triplet falls outside unit gamut [0, 1] */
+export function isOutOfUnitGamut(r: number, g: number, b: number, eps = 0.002): boolean {
+  return r < -eps || g < -eps || b < -eps || r > 1 + eps || g > 1 + eps || b > 1 + eps;
+}
+
 /**
  * Computes CGP White Balance (temperature, tint in [-100, 100]) to neutralize
  * a sampled sRGB neutral-gray pixel [0..1]^3 (White Balance Eyedropper tool).

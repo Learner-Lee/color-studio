@@ -11,17 +11,21 @@ export const DetailsPanel: React.FC = () => {
 
   const resetDetails = () => {
     setDetailsParam('sharpness', 0);
+    setDetailsParam('clarity', 0);
+    setDetailsParam('texture', 0);
+    setDetailsParam('dehaze', 0);
+    setDetailsParam('denoise', 0);
     setDetailsParam('vignette', 0);
     setDetailsParam('grain', 0);
     setDetailsParam('grain_size', 35);
-    commitHistory('重置细节与质感');
+    commitHistory('重置细节与空间滤镜');
   };
 
   return (
     <div className="space-y-1.5" data-testid="panel-details">
       <div className="mb-1 flex items-center justify-between">
         <span className="text-[11px] font-semibold tracking-wider text-zinc-400 uppercase">
-          细节与胶片质感
+          细节、多 Pass 空间滤镜与质感
         </span>
         <button
           type="button"
@@ -32,6 +36,49 @@ export const DetailsPanel: React.FC = () => {
           重置
         </button>
       </div>
+
+      <StudioSlider
+        label="清晰度 Clarity（中频局部对比）"
+        value={details.clarity}
+        min={-100}
+        max={100}
+        onChange={(v) => setDetailsParam('clarity', v)}
+        onCommit={() => commitHistory('调整清晰度')}
+        onInteractChange={setIsInteracting}
+        testId="slider-clarity"
+      />
+      <StudioSlider
+        label="纹理 Texture（高频微细节）"
+        value={details.texture}
+        min={-100}
+        max={100}
+        onChange={(v) => setDetailsParam('texture', v)}
+        onCommit={() => commitHistory('调整纹理')}
+        onInteractChange={setIsInteracting}
+        testId="slider-texture"
+      />
+      <StudioSlider
+        label="去雾 Dehaze（暗通道大气去雾）"
+        value={details.dehaze}
+        min={-100}
+        max={100}
+        onChange={(v) => setDetailsParam('dehaze', v)}
+        onCommit={() => commitHistory('调整去雾')}
+        onInteractChange={setIsInteracting}
+        testId="slider-dehaze"
+      />
+      <StudioSlider
+        label="降噪 Denoise（保边双边滤波）"
+        value={details.denoise}
+        min={0}
+        max={100}
+        onChange={(v) => setDetailsParam('denoise', v)}
+        onCommit={() => commitHistory('调整降噪')}
+        onInteractChange={setIsInteracting}
+        testId="slider-denoise"
+      />
+
+      <div className="my-2 border-t border-white/10" />
 
       <StudioSlider
         label="锐化 Sharpness（亮度反锐化）"
@@ -70,10 +117,6 @@ export const DetailsPanel: React.FC = () => {
         onCommit={() => commitHistory('调整颗粒粗细')}
         onInteractChange={setIsInteracting}
       />
-
-      <p className="rounded-lg bg-white/[0.03] px-2.5 py-2 text-[11px] leading-relaxed text-zinc-500">
-        清晰度（Clarity）、纹理（Texture）、去雾（Dehaze）与双边降噪将在 Phase 2 多 Pass 空间卷积管线中上线，避免伪造低质量滤镜。
-      </p>
     </div>
   );
 };

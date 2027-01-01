@@ -4,7 +4,7 @@ import {
   HSL_COLOR_KEYS,
   TransformAdjustments,
 } from '../../cgp/types';
-import { isIdentityCurve } from '../../cgp/defaults';
+import { createDefaultAdjustments, isIdentityCurve } from '../../cgp/defaults';
 import { buildCurveLutRGBA32F, CURVE_LUT_SIZE } from '../../color/spline';
 import { ParsedCubeLut } from '../../color/cubeLut';
 import { computeStraightenScale, computeTransformedDimensions } from '../../color/colorMath';
@@ -14,24 +14,49 @@ import {
   HistogramData,
   PreviewRenderOptions,
   RenderBackend,
+  SoftProofMode,
   TileRegion,
+  WorkingColorSpace,
 } from '../RenderBackend';
-import { FRAGMENT_SHADER_SRC, VERTEX_SHADER_SRC } from './shaders';
+import {
+  BILATERAL_DENOISE_FS,
+  FBO_QUAD_VS,
+  FRAGMENT_SHADER_SRC,
+  SEPARABLE_BLUR_FS,
+  SPATIAL_COMPOSITE_FS,
+  VERTEX_SHADER_SRC,
+} from './shaders';
+
+function colorSpaceToInt(cs: WorkingColorSpace): number {
+  if (cs === 'display-p3') return 1;
+  if (cs === 'adobe-rgb') return 2;
+  return 0;
+}
+
+function softProofToInt(mode?: SoftProofMode): number {
+  if (mode === 'srgb') return 1;
+  if (mode === 'display-p3') return 2;
+  if (mode === 'adobe-rgb') return 3;
+  return 0;
+}
+
+export function hasSpatialFilters(adj: GradingAdjustments): boolean {
+  return (
+    Math.abs(adj.details.clarity) > 1e-4 ||
+    Math.abs(adj.details.texture) > 1e-4 ||
+    Math.abs(adj.details.dehaze) > 1e-4 ||
+    Math.abs(adj.details.denoise) > 1e-4
+  );
+}
 
 function wheelToTintVec4(wheel: ColorWheelValue): [number, number, number, number] {
   const sat = Math.max(0, Math.min(1, wheel.saturation / 100));
   const rad = (wheel.hue * Math.PI) / 180;
-  // Convert hue angle to zero-mean RGB chromatic tint vector
   const r = Math.cos(rad);
   const g = Math.cos(rad - (2 * Math.PI) / 3);
   const b = Math.cos(rad + (2 * Math.PI) / 3);
   const mean = (r + g + b) / 3;
-  return [
-    (r - mean) * sat,
-    (g - mean) * sat,
-    (b - mean) * sat,
-    wheel.luminance / 100,
-  ];
+  return [(r - mean) * sat, (g - mean) * sat, (b - mean) * sat, wheel.luminance / 100];
 }
 
 function detectMobile(): boolean {
@@ -50,6 +75,7 @@ export function probeEngineCapabilities(): EngineCapabilities {
       maxTextureSize: 4096,
       floatTextures: false,
       halfFloatColorBuffer: false,
+      floatReadback: false,
       displayP3Canvas: false,
       webgpuAvailable,
       recommendedProxyMaxEdge: isMobile ? 1600 : 2048,
@@ -74,6 +100,7 @@ export function probeEngineCapabilities(): EngineCapabilities {
       maxTextureSize: 0,
       floatTextures: false,
       halfFloatColorBuffer: false,
+      floatReadback: false,
       displayP3Canvas: false,
       webgpuAvailable,
       recommendedProxyMaxEdge: isMobile ? 1600 : 2048,
@@ -87,10 +114,10 @@ export function probeEngineCapabilities(): EngineCapabilities {
   const rendererName = debugExt
     ? String(gl.getParameter(debugExt.UNMASKED_RENDERER_WEBGL))
     : String(gl.getParameter(gl.RENDERER));
+  const colorBufFloat = Boolean(gl.getExtension('EXT_color_buffer_float'));
   const halfFloatColorBuffer = Boolean(
-    gl.getExtension('EXT_color_buffer_half_float') || gl.getExtension('EXT_color_buffer_float'),
+    colorBufFloat || gl.getExtension('EXT_color_buffer_half_float'),
   );
-  const floatTextures = true; // RGBA32F with texelFetch is core in WebGL 2.0
 
   let displayP3Canvas = false;
   try {
@@ -109,8 +136,9 @@ export function probeEngineCapabilities(): EngineCapabilities {
     backend: 'webgl2',
     rendererName,
     maxTextureSize,
-    floatTextures,
+    floatTextures: true,
     halfFloatColorBuffer,
+    floatReadback: colorBufFloat,
     displayP3Canvas,
     webgpuAvailable,
     recommendedProxyMaxEdge: isMobile ? Math.min(1600, maxTextureSize) : Math.min(2400, maxTextureSize),
@@ -119,7 +147,15 @@ export function probeEngineCapabilities(): EngineCapabilities {
   };
 }
 
-interface UniformLocations {
+interface FboTarget {
+  fbo: WebGLFramebuffer;
+  tex: WebGLTexture;
+  width: number;
+  height: number;
+  isFloat: boolean;
+}
+
+interface MainUniforms {
   uFlipOutputY: WebGLUniformLocation | null;
   uTileRect: WebGLUniformLocation | null;
   uSourceTex: WebGLUniformLocation | null;
@@ -133,6 +169,11 @@ interface UniformLocations {
   uStraightenRad: WebGLUniformLocation | null;
   uStraightenScale: WebGLUniformLocation | null;
   uRotatedAspect: WebGLUniformLocation | null;
+  uInputColorSpace: WebGLUniformLocation | null;
+  uOutputColorSpace: WebGLUniformLocation | null;
+  uSoftProofMode: WebGLUniformLocation | null;
+  uShowGamutWarning: WebGLUniformLocation | null;
+  uStageMode: WebGLUniformLocation | null;
   uMasterStrength: WebGLUniformLocation | null;
   uExposureEv: WebGLUniformLocation | null;
   uContrast: WebGLUniformLocation | null;
@@ -175,27 +216,37 @@ export class WebGL2Backend implements RenderBackend {
 
   private canvas: HTMLCanvasElement;
   private gl: WebGL2RenderingContext;
-  private program: WebGLProgram | null = null;
+
+  private mainProgram: WebGLProgram | null = null;
+  private mainUniforms: MainUniforms | null = null;
+
+  private denoiseProgram: WebGLProgram | null = null;
+  private blurProgram: WebGLProgram | null = null;
+  private compositeProgram: WebGLProgram | null = null;
+
   private vao: WebGLVertexArrayObject | null = null;
   private vbo: WebGLBuffer | null = null;
-  private uniforms: UniformLocations | null = null;
 
   private sourceTex: WebGLTexture | null = null;
   private curveTex: WebGLTexture | null = null;
   private lutTex: WebGLTexture | null = null;
   private lutFallbackTex: WebGLTexture | null = null;
 
-  // Offscreen FBO for readPixels (histogram, sampling, tiled export)
-  private readFbo: WebGLFramebuffer | null = null;
-  private readFboTex: WebGLTexture | null = null;
-  private readFboWidth = 0;
-  private readFboHeight = 0;
+  // On-demand FBO targets (readback + multi-pass spatial convolution)
+  private readFbo: FboTarget | null = null;
+  private floatReadFbo: FboTarget | null = null;
+  private origFbo: FboTarget | null = null;
+  private baseFbo: FboTarget | null = null;
+  private denoiseFbo: FboTarget | null = null;
+  private blurTempFbo: FboTarget | null = null;
+  private fineBlurFbo: FboTarget | null = null;
+  private wideBlurFbo: FboTarget | null = null;
 
   // Cached inputs for automatic webglcontextlost recovery
   private cachedSource: TexImageSource | ImageData | null = null;
   private sourceWidth = 0;
   private sourceHeight = 0;
-  private sourceColorSpace: 'srgb' | 'display-p3' = 'srgb';
+  private sourceColorSpace: WorkingColorSpace = 'srgb';
   private activeLut: ParsedCubeLut | null = null;
   private uploadedLutRef: ParsedCubeLut | null = null;
 
@@ -228,8 +279,9 @@ export class WebGL2Backend implements RenderBackend {
     const rendererName = debugExt
       ? String(gl.getParameter(debugExt.UNMASKED_RENDERER_WEBGL))
       : String(gl.getParameter(gl.RENDERER));
+    const colorBufFloat = Boolean(gl.getExtension('EXT_color_buffer_float'));
     const halfFloatColorBuffer = Boolean(
-      gl.getExtension('EXT_color_buffer_half_float') || gl.getExtension('EXT_color_buffer_float'),
+      colorBufFloat || gl.getExtension('EXT_color_buffer_half_float'),
     );
     const isMobile = detectMobile();
 
@@ -250,6 +302,7 @@ export class WebGL2Backend implements RenderBackend {
       maxTextureSize: maxTex,
       floatTextures: true,
       halfFloatColorBuffer,
+      floatReadback: colorBufFloat,
       displayP3Canvas,
       webgpuAvailable: typeof navigator !== 'undefined' && 'gpu' in navigator,
       recommendedProxyMaxEdge: isMobile ? Math.min(1600, maxTex) : Math.min(2400, maxTex),
@@ -266,8 +319,7 @@ export class WebGL2Backend implements RenderBackend {
     this.handleRestoredBound = () => {
       if (this.disposed) return;
       this.uploadedLutRef = null;
-      this.readFboWidth = 0;
-      this.readFboHeight = 0;
+      this.clearFbos();
       this.initGpuResources();
       if (this.cachedSource && this.sourceWidth > 0 && this.sourceHeight > 0) {
         this.setSourceImage(this.cachedSource, this.sourceWidth, this.sourceHeight, this.sourceColorSpace);
@@ -296,27 +348,35 @@ export class WebGL2Backend implements RenderBackend {
     return shader;
   }
 
-  private initGpuResources(): void {
+  private linkProgram(vsSrc: string, fsSrc: string): WebGLProgram {
     const gl = this.gl;
-    const vs = this.compileShader(gl.VERTEX_SHADER, VERTEX_SHADER_SRC);
-    const fs = this.compileShader(gl.FRAGMENT_SHADER, FRAGMENT_SHADER_SRC);
-
-    const program = gl.createProgram();
-    if (!program) throw new Error('Failed to create WebGL2 program');
-    gl.attachShader(program, vs);
-    gl.attachShader(program, fs);
-    gl.linkProgram(program);
+    const vs = this.compileShader(gl.VERTEX_SHADER, vsSrc);
+    const fs = this.compileShader(gl.FRAGMENT_SHADER, fsSrc);
+    const prog = gl.createProgram();
+    if (!prog) throw new Error('Failed to create WebGL2 program');
+    gl.attachShader(prog, vs);
+    gl.attachShader(prog, fs);
+    gl.bindAttribLocation(prog, 0, 'aPos');
+    gl.linkProgram(prog);
     gl.deleteShader(vs);
     gl.deleteShader(fs);
-
-    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-      const log = gl.getProgramInfoLog(program) || 'Unknown program link error';
-      gl.deleteProgram(program);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+      const log = gl.getProgramInfoLog(prog) || 'Unknown program link error';
+      gl.deleteProgram(prog);
       throw new Error(`WebGL2 Program Link Error:\n${log}`);
     }
+    return prog;
+  }
 
-    this.program = program;
-    this.uniforms = {
+  private initGpuResources(): void {
+    const gl = this.gl;
+    const program = this.linkProgram(VERTEX_SHADER_SRC, FRAGMENT_SHADER_SRC);
+    this.mainProgram = program;
+    this.denoiseProgram = this.linkProgram(FBO_QUAD_VS, BILATERAL_DENOISE_FS);
+    this.blurProgram = this.linkProgram(FBO_QUAD_VS, SEPARABLE_BLUR_FS);
+    this.compositeProgram = this.linkProgram(FBO_QUAD_VS, SPATIAL_COMPOSITE_FS);
+
+    this.mainUniforms = {
       uFlipOutputY: gl.getUniformLocation(program, 'uFlipOutputY'),
       uTileRect: gl.getUniformLocation(program, 'uTileRect'),
       uSourceTex: gl.getUniformLocation(program, 'uSourceTex'),
@@ -330,6 +390,11 @@ export class WebGL2Backend implements RenderBackend {
       uStraightenRad: gl.getUniformLocation(program, 'uStraightenRad'),
       uStraightenScale: gl.getUniformLocation(program, 'uStraightenScale'),
       uRotatedAspect: gl.getUniformLocation(program, 'uRotatedAspect'),
+      uInputColorSpace: gl.getUniformLocation(program, 'uInputColorSpace'),
+      uOutputColorSpace: gl.getUniformLocation(program, 'uOutputColorSpace'),
+      uSoftProofMode: gl.getUniformLocation(program, 'uSoftProofMode'),
+      uShowGamutWarning: gl.getUniformLocation(program, 'uShowGamutWarning'),
+      uStageMode: gl.getUniformLocation(program, 'uStageMode'),
       uMasterStrength: gl.getUniformLocation(program, 'uMasterStrength'),
       uExposureEv: gl.getUniformLocation(program, 'uExposureEv'),
       uContrast: gl.getUniformLocation(program, 'uContrast'),
@@ -366,7 +431,7 @@ export class WebGL2Backend implements RenderBackend {
       uShowClipping: gl.getUniformLocation(program, 'uShowClipping'),
     };
 
-    // Full-screen quad VAO
+    // Full-screen quad VAO bound cleanly to attrib location 0
     const vao = gl.createVertexArray();
     const vbo = gl.createBuffer();
     gl.bindVertexArray(vao);
@@ -376,14 +441,13 @@ export class WebGL2Backend implements RenderBackend {
       new Float32Array([-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1]),
       gl.STATIC_DRAW,
     );
-    const aPosLoc = gl.getAttribLocation(program, 'aPos');
-    gl.enableVertexAttribArray(aPosLoc);
-    gl.vertexAttribPointer(aPosLoc, 2, gl.FLOAT, false, 0, 0);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
     gl.bindVertexArray(null);
     this.vao = vao;
     this.vbo = vbo;
 
-    // Curve texture (256x1 RGBA32F, NEAREST because shader uses texelFetch + manual lerp)
+    // Curve texture (256x1 RGBA32F)
     const curveTex = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, curveTex);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
@@ -398,20 +462,10 @@ export class WebGL2Backend implements RenderBackend {
       identityCurve[i * 4 + 2] = x;
       identityCurve[i * 4 + 3] = x;
     }
-    gl.texImage2D(
-      gl.TEXTURE_2D,
-      0,
-      gl.RGBA32F,
-      CURVE_LUT_SIZE,
-      1,
-      0,
-      gl.RGBA,
-      gl.FLOAT,
-      identityCurve,
-    );
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, CURVE_LUT_SIZE, 1, 0, gl.RGBA, gl.FLOAT, identityCurve);
     this.curveTex = curveTex;
 
-    // 2x2x2 fallback identity 3D LUT texture so sampler3D is always complete
+    // 2x2x2 fallback identity 3D LUT texture
     const lutFallback = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_3D, lutFallback);
     gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
@@ -436,11 +490,101 @@ export class WebGL2Backend implements RenderBackend {
     gl.bindTexture(gl.TEXTURE_3D, null);
   }
 
+  private ensureFbo(
+    existing: FboTarget | null,
+    width: number,
+    height: number,
+    useFloat: boolean,
+    linearFilter = true,
+  ): FboTarget {
+    const gl = this.gl;
+    if (existing && existing.width === width && existing.height === height && existing.isFloat === useFloat) {
+      return existing;
+    }
+    if (existing) {
+      gl.deleteTexture(existing.tex);
+      gl.deleteFramebuffer(existing.fbo);
+    }
+
+    const fbo = gl.createFramebuffer()!;
+    const tex = gl.createTexture()!;
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    const filter = linearFilter && !useFloat ? gl.LINEAR : useFloat ? gl.LINEAR : gl.NEAREST;
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+    if (useFloat) {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, width, height, 0, gl.RGBA, gl.HALF_FLOAT, null);
+    } else {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    }
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+
+    return { fbo, tex, width, height, isFloat: useFloat };
+  }
+
+  private ensureFloat32ReadFbo(width: number, height: number): FboTarget {
+    const gl = this.gl;
+    if (this.floatReadFbo && this.floatReadFbo.width === width && this.floatReadFbo.height === height) {
+      return this.floatReadFbo;
+    }
+    if (this.floatReadFbo) {
+      gl.deleteTexture(this.floatReadFbo.tex);
+      gl.deleteFramebuffer(this.floatReadFbo.fbo);
+    }
+    const fbo = gl.createFramebuffer()!;
+    const tex = gl.createTexture()!;
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, width, height, 0, gl.RGBA, gl.FLOAT, null);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    this.floatReadFbo = { fbo, tex, width, height, isFloat: true };
+    return this.floatReadFbo;
+  }
+
+  private clearFbos(): void {
+    const gl = this.gl;
+    for (const ref of [
+      this.readFbo,
+      this.floatReadFbo,
+      this.origFbo,
+      this.baseFbo,
+      this.denoiseFbo,
+      this.blurTempFbo,
+      this.fineBlurFbo,
+      this.wideBlurFbo,
+    ]) {
+      if (!ref) continue;
+      gl.deleteTexture(ref.tex);
+      gl.deleteFramebuffer(ref.fbo);
+    }
+    this.readFbo = null;
+    this.floatReadFbo = null;
+    this.origFbo = null;
+    this.baseFbo = null;
+    this.denoiseFbo = null;
+    this.blurTempFbo = null;
+    this.fineBlurFbo = null;
+    this.wideBlurFbo = null;
+  }
+
   setSourceImage(
     source: TexImageSource | ImageData,
     width: number,
     height: number,
-    colorSpace: 'srgb' | 'display-p3' = 'srgb',
+    colorSpace: WorkingColorSpace = 'srgb',
   ): void {
     const gl = this.gl;
     this.cachedSource = source;
@@ -450,9 +594,9 @@ export class WebGL2Backend implements RenderBackend {
 
     if (this.capabilities.displayP3Canvas) {
       try {
-        gl.drawingBufferColorSpace = colorSpace;
+        gl.drawingBufferColorSpace = colorSpace === 'display-p3' ? 'display-p3' : 'srgb';
       } catch {
-        // fallback silently to srgb
+        // fallback silently
       }
     }
 
@@ -506,23 +650,12 @@ export class WebGL2Backend implements RenderBackend {
     gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE);
-    gl.texImage3D(
-      gl.TEXTURE_3D,
-      0,
-      gl.RGBA32F,
-      lut.size,
-      lut.size,
-      lut.size,
-      0,
-      gl.RGBA,
-      gl.FLOAT,
-      lut.data,
-    );
+    gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA32F, lut.size, lut.size, lut.size, 0, gl.RGBA, gl.FLOAT, lut.data);
     gl.bindTexture(gl.TEXTURE_3D, null);
     this.uploadedLutRef = lut;
   }
 
-  private bindAndDraw(
+  private drawMainPass(
     adjustments: GradingAdjustments,
     transform: TransformAdjustments,
     tile: TileRegion,
@@ -530,23 +663,25 @@ export class WebGL2Backend implements RenderBackend {
       flipOutputY: boolean;
       bypassGrade: boolean;
       showClipping: boolean;
+      stageMode: 0 | 1;
+      outputColorSpace: WorkingColorSpace;
+      softProof?: SoftProofMode;
+      showGamutWarning?: boolean;
       uncroppedForEditing?: boolean;
       lutOverride?: ParsedCubeLut | null;
     },
   ): void {
     const gl = this.gl;
-    if (!this.program || !this.uniforms || !this.sourceTex || this.sourceWidth <= 0) return;
+    if (!this.mainProgram || !this.mainUniforms || !this.sourceTex || this.sourceWidth <= 0) return;
 
-    const u = this.uniforms;
-    gl.useProgram(this.program);
+    const u = this.mainUniforms;
+    gl.useProgram(this.mainProgram);
     gl.bindVertexArray(this.vao);
 
-    // Texture unit 0: source image
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.sourceTex);
     gl.uniform1i(u.uSourceTex, 0);
 
-    // Texture unit 1: 1D curves LUT
     const hasCurves =
       !isIdentityCurve(adjustments.curves.rgb) ||
       !isIdentityCurve(adjustments.curves.red) ||
@@ -561,7 +696,6 @@ export class WebGL2Backend implements RenderBackend {
     }
     gl.uniform1i(u.uCurveTex, 1);
 
-    // Texture unit 2: 3D LUT
     const lutToUse = options.lutOverride !== undefined ? options.lutOverride : this.activeLut;
     const useLut =
       Boolean(lutToUse) &&
@@ -577,15 +711,11 @@ export class WebGL2Backend implements RenderBackend {
     gl.bindTexture(gl.TEXTURE_3D, useLut && this.lutTex ? this.lutTex : this.lutFallbackTex);
     gl.uniform1i(u.uLutTex, 2);
 
-    // Geometry uniforms
     const dims = computeTransformedDimensions(this.sourceWidth, this.sourceHeight, transform);
     const rotatedAspect = dims.rotatedWidth / Math.max(1, dims.rotatedHeight);
     const straightenScale = computeStraightenScale(transform.straighten_deg, rotatedAspect);
     const rotateSteps = ((transform.rotate_deg / 90) % 4 + 4) % 4;
-
-    const cropRect = options.uncroppedForEditing
-      ? { x: 0, y: 0, width: 1, height: 1 }
-      : transform.crop;
+    const cropRect = options.uncroppedForEditing ? { x: 0, y: 0, width: 1, height: 1 } : transform.crop;
 
     gl.uniform1f(u.uFlipOutputY, options.flipOutputY ? 1.0 : 0.0);
     gl.uniform4f(u.uTileRect, tile.u0, tile.v0, tile.uSize, tile.vSize);
@@ -598,7 +728,12 @@ export class WebGL2Backend implements RenderBackend {
     gl.uniform1f(u.uStraightenScale, straightenScale);
     gl.uniform1f(u.uRotatedAspect, rotatedAspect);
 
-    // Light uniforms
+    gl.uniform1i(u.uInputColorSpace, colorSpaceToInt(this.sourceColorSpace));
+    gl.uniform1i(u.uOutputColorSpace, colorSpaceToInt(options.outputColorSpace));
+    gl.uniform1i(u.uSoftProofMode, softProofToInt(options.softProof));
+    gl.uniform1f(u.uShowGamutWarning, options.showGamutWarning ? 1.0 : 0.0);
+    gl.uniform1i(u.uStageMode, options.stageMode);
+
     gl.uniform1f(u.uMasterStrength, adjustments.master_strength / 100);
     gl.uniform1f(u.uExposureEv, adjustments.light.exposure_ev);
     gl.uniform1f(u.uContrast, adjustments.light.contrast / 100);
@@ -609,13 +744,11 @@ export class WebGL2Backend implements RenderBackend {
     gl.uniform1f(u.uBrilliance, adjustments.light.brilliance / 100);
     gl.uniform1f(u.uFade, adjustments.light.fade / 100);
 
-    // Color uniforms
     gl.uniform1f(u.uTemperature, adjustments.color.temperature / 100);
     gl.uniform1f(u.uTint, adjustments.color.tint / 100);
     gl.uniform1f(u.uVibrance, adjustments.color.vibrance / 100);
     gl.uniform1f(u.uSaturation, adjustments.color.saturation / 100);
 
-    // 8-band HSL uniforms
     const hslVecs = new Float32Array(24);
     let hasHsl = false;
     HSL_COLOR_KEYS.forEach((key, idx) => {
@@ -631,10 +764,8 @@ export class WebGL2Backend implements RenderBackend {
     gl.uniform1f(u.uHasHsl, hasHsl ? 1.0 : 0.0);
     gl.uniform3fv(u.uHsl, hslVecs);
 
-    // Curves uniform
     gl.uniform1f(u.uHasCurves, hasCurves ? 1.0 : 0.0);
 
-    // Color Wheels uniforms
     const cw = adjustments.color_wheels;
     const hasWheels =
       Math.abs(cw.shadows.saturation) > 1e-4 ||
@@ -657,7 +788,6 @@ export class WebGL2Backend implements RenderBackend {
     gl.uniform1f(u.uWheelBlending, cw.blending / 100);
     gl.uniform1f(u.uWheelBalance, cw.balance / 100);
 
-    // 3D LUT uniforms
     gl.uniform1f(u.uHasLut, useLut ? 1.0 : 0.0);
     gl.uniform1f(u.uLutSize, useLut && lutToUse ? lutToUse.size : 2.0);
     gl.uniform1f(u.uLutStrength, useLut && adjustments.lut ? adjustments.lut.strength / 100 : 0.0);
@@ -666,15 +796,208 @@ export class WebGL2Backend implements RenderBackend {
     gl.uniform3f(u.uLutDomainMin, dMin[0], dMin[1], dMin[2]);
     gl.uniform3f(u.uLutDomainMax, dMax[0], dMax[1], dMax[2]);
 
-    // Details uniforms
     gl.uniform1f(u.uSharpness, adjustments.details.sharpness / 100);
     gl.uniform1f(u.uVignette, adjustments.details.vignette / 100);
     gl.uniform1f(u.uGrain, adjustments.details.grain / 100);
     gl.uniform1f(u.uGrainSize, adjustments.details.grain_size / 100);
 
-    // Preview overlay uniforms
     gl.uniform1f(u.uBypassGrade, options.bypassGrade ? 1.0 : 0.0);
     gl.uniform1f(u.uShowClipping, options.showClipping ? 1.0 : 0.0);
+
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+    gl.bindVertexArray(null);
+  }
+
+  /**
+   * Executes either the fast single-pass shader (when spatial filters are 0) OR
+   * the full multi-pass spatial FBO pipeline (Denoise -> Separable Fine/Wide Blur -> Dehaze/Texture/Clarity Composite).
+   */
+  private renderPipelineToTarget(
+    targetFbo: WebGLFramebuffer | null,
+    targetW: number,
+    targetH: number,
+    adjustments: GradingAdjustments,
+    transform: TransformAdjustments,
+    tile: TileRegion,
+    options: {
+      flipOutputY: boolean;
+      bypassGrade: boolean;
+      showClipping: boolean;
+      outputColorSpace: WorkingColorSpace;
+      softProof?: SoftProofMode;
+      showGamutWarning?: boolean;
+      uncroppedForEditing?: boolean;
+      lutOverride?: ParsedCubeLut | null;
+      scissorRect?: [number, number, number, number] | null;
+    },
+  ): void {
+    const gl = this.gl;
+
+    if (options.bypassGrade || !hasSpatialFilters(adjustments)) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, targetFbo);
+      gl.viewport(0, 0, targetW, targetH);
+      if (options.scissorRect) {
+        gl.enable(gl.SCISSOR_TEST);
+        gl.scissor(options.scissorRect[0], options.scissorRect[1], options.scissorRect[2], options.scissorRect[3]);
+      } else {
+        gl.disable(gl.SCISSOR_TEST);
+      }
+      this.drawMainPass(adjustments, transform, tile, {
+        ...options,
+        stageMode: 0,
+      });
+      return;
+    }
+
+    // --- MULTI-PASS SPATIAL CONVOLUTION PIPELINE ---
+    const useHalfFloat = this.capabilities.halfFloatColorBuffer;
+    const refScale = Math.max(1.0, Math.max(tile.fullOutputWidth, tile.fullOutputHeight) / 1600.0);
+    gl.disable(gl.SCISSOR_TEST);
+
+    // Pass 1A: Untouched transformed original into origFbo (for accurate Master Strength blend)
+    this.origFbo = this.ensureFbo(this.origFbo, targetW, targetH, useHalfFloat, true);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.origFbo.fbo);
+    gl.viewport(0, 0, targetW, targetH);
+    this.drawMainPass(adjustments, transform, tile, {
+      flipOutputY: options.flipOutputY,
+      bypassGrade: true,
+      showClipping: false,
+      stageMode: 0,
+      outputColorSpace: this.sourceColorSpace,
+      uncroppedForEditing: options.uncroppedForEditing,
+      lutOverride: null,
+    });
+
+    // Pass 1B: Point-graded image (through 3D LUT) into baseFbo
+    this.baseFbo = this.ensureFbo(this.baseFbo, targetW, targetH, useHalfFloat, true);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.baseFbo.fbo);
+    gl.viewport(0, 0, targetW, targetH);
+    this.drawMainPass(adjustments, transform, tile, {
+      flipOutputY: options.flipOutputY,
+      bypassGrade: false,
+      showClipping: false,
+      stageMode: 1,
+      outputColorSpace: this.sourceColorSpace,
+      uncroppedForEditing: options.uncroppedForEditing,
+      lutOverride: options.lutOverride,
+    });
+
+    // Pass 2A: Edge-Preserving Bilateral Denoise (optional)
+    let activeBaseTex = this.baseFbo.tex;
+    if (adjustments.details.denoise > 0 && this.denoiseProgram) {
+      this.denoiseFbo = this.ensureFbo(this.denoiseFbo, targetW, targetH, useHalfFloat, true);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.denoiseFbo.fbo);
+      gl.viewport(0, 0, targetW, targetH);
+      gl.useProgram(this.denoiseProgram);
+      gl.bindVertexArray(this.vao);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, activeBaseTex);
+      gl.uniform1i(gl.getUniformLocation(this.denoiseProgram, 'uInputTex'), 0);
+      gl.uniform1f(gl.getUniformLocation(this.denoiseProgram, 'uFlipOutputY'), options.flipOutputY ? 1.0 : 0.0);
+      gl.uniform4f(gl.getUniformLocation(this.denoiseProgram, 'uTileRect'), tile.u0, tile.v0, tile.uSize, tile.vSize);
+      gl.uniform2f(
+        gl.getUniformLocation(this.denoiseProgram, 'uTexelStep'),
+        (1.2 * refScale) / Math.max(1, targetW),
+        (1.2 * refScale) / Math.max(1, targetH),
+      );
+      gl.uniform1f(gl.getUniformLocation(this.denoiseProgram, 'uDenoise'), adjustments.details.denoise / 100);
+      gl.drawArrays(gl.TRIANGLES, 0, 6);
+      gl.bindVertexArray(null);
+      activeBaseTex = this.denoiseFbo.tex;
+    }
+
+    // Pass 2B: Separable Fine & Wide Gaussian Blur FBOs (when Texture or Clarity is non-zero)
+    const needBlur = Math.abs(adjustments.details.texture) > 1e-4 || Math.abs(adjustments.details.clarity) > 1e-4;
+    let fineTex = activeBaseTex;
+    let wideTex = activeBaseTex;
+
+    if (needBlur && this.blurProgram) {
+      this.blurTempFbo = this.ensureFbo(this.blurTempFbo, targetW, targetH, useHalfFloat, true);
+      this.fineBlurFbo = this.ensureFbo(this.fineBlurFbo, targetW, targetH, useHalfFloat, true);
+      this.wideBlurFbo = this.ensureFbo(this.wideBlurFbo, targetW, targetH, useHalfFloat, true);
+
+      const runSeparableBlur = (srcTex: WebGLTexture, dstFbo: FboTarget, radiusPx: number) => {
+        const bp = this.blurProgram!;
+        gl.useProgram(bp);
+        gl.bindVertexArray(this.vao);
+        gl.uniform1f(gl.getUniformLocation(bp, 'uFlipOutputY'), options.flipOutputY ? 1.0 : 0.0);
+        gl.uniform4f(gl.getUniformLocation(bp, 'uTileRect'), tile.u0, tile.v0, tile.uSize, tile.vSize);
+
+        // Horizontal pass -> blurTempFbo
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.blurTempFbo!.fbo);
+        gl.viewport(0, 0, targetW, targetH);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, srcTex);
+        gl.uniform1i(gl.getUniformLocation(bp, 'uInputTex'), 0);
+        gl.uniform2f(gl.getUniformLocation(bp, 'uDirectionStep'), radiusPx / Math.max(1, targetW), 0);
+        gl.drawArrays(gl.TRIANGLES, 0, 6);
+
+        // Vertical pass -> dstFbo
+        gl.bindFramebuffer(gl.FRAMEBUFFER, dstFbo.fbo);
+        gl.viewport(0, 0, targetW, targetH);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, this.blurTempFbo!.tex);
+        gl.uniform2f(gl.getUniformLocation(bp, 'uDirectionStep'), 0, radiusPx / Math.max(1, targetH));
+        gl.drawArrays(gl.TRIANGLES, 0, 6);
+        gl.bindVertexArray(null);
+      };
+
+      runSeparableBlur(activeBaseTex, this.fineBlurFbo, 1.0 * refScale);
+      runSeparableBlur(this.fineBlurFbo.tex, this.wideBlurFbo, 3.0 * refScale);
+      fineTex = this.fineBlurFbo.tex;
+      wideTex = this.wideBlurFbo.tex;
+    }
+
+    // Pass 3: Final Spatial Composite into targetFbo (screen or readback)
+    const cp = this.compositeProgram!;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, targetFbo);
+    gl.viewport(0, 0, targetW, targetH);
+    if (options.scissorRect) {
+      gl.enable(gl.SCISSOR_TEST);
+      gl.scissor(options.scissorRect[0], options.scissorRect[1], options.scissorRect[2], options.scissorRect[3]);
+    } else {
+      gl.disable(gl.SCISSOR_TEST);
+    }
+
+    gl.useProgram(cp);
+    gl.bindVertexArray(this.vao);
+
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.origFbo.tex);
+    gl.uniform1i(gl.getUniformLocation(cp, 'uOrigTex'), 0);
+
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, activeBaseTex);
+    gl.uniform1i(gl.getUniformLocation(cp, 'uBaseTex'), 1);
+
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, fineTex);
+    gl.uniform1i(gl.getUniformLocation(cp, 'uFineBlurTex'), 2);
+
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(gl.TEXTURE_2D, wideTex);
+    gl.uniform1i(gl.getUniformLocation(cp, 'uWideBlurTex'), 3);
+
+    gl.uniform1f(gl.getUniformLocation(cp, 'uFlipOutputY'), options.flipOutputY ? 1.0 : 0.0);
+    gl.uniform4f(gl.getUniformLocation(cp, 'uTileRect'), tile.u0, tile.v0, tile.uSize, tile.vSize);
+    gl.uniform2f(gl.getUniformLocation(cp, 'uTexSize'), targetW, targetH);
+    gl.uniform2f(gl.getUniformLocation(cp, 'uFullOutputSize'), tile.fullOutputWidth, tile.fullOutputHeight);
+    gl.uniform1f(gl.getUniformLocation(cp, 'uRefScale'), refScale);
+
+    gl.uniform1f(gl.getUniformLocation(cp, 'uClarity'), adjustments.details.clarity / 100);
+    gl.uniform1f(gl.getUniformLocation(cp, 'uTexture'), adjustments.details.texture / 100);
+    gl.uniform1f(gl.getUniformLocation(cp, 'uDehaze'), adjustments.details.dehaze / 100);
+    gl.uniform1f(gl.getUniformLocation(cp, 'uSharpness'), adjustments.details.sharpness / 100);
+    gl.uniform1f(gl.getUniformLocation(cp, 'uVignette'), adjustments.details.vignette / 100);
+    gl.uniform1f(gl.getUniformLocation(cp, 'uGrain'), adjustments.details.grain / 100);
+    gl.uniform1f(gl.getUniformLocation(cp, 'uGrainSize'), adjustments.details.grain_size / 100);
+    gl.uniform1f(gl.getUniformLocation(cp, 'uMasterStrength'), adjustments.master_strength / 100);
+
+    gl.uniform1i(gl.getUniformLocation(cp, 'uInputColorSpace'), colorSpaceToInt(this.sourceColorSpace));
+    gl.uniform1i(gl.getUniformLocation(cp, 'uOutputColorSpace'), colorSpaceToInt(options.outputColorSpace));
+    gl.uniform1i(gl.getUniformLocation(cp, 'uSoftProofMode'), softProofToInt(options.softProof));
+    gl.uniform1f(gl.getUniformLocation(cp, 'uShowGamutWarning'), options.showGamutWarning ? 1.0 : 0.0);
+    gl.uniform1f(gl.getUniformLocation(cp, 'uShowClipping'), options.showClipping ? 1.0 : 0.0);
 
     gl.drawArrays(gl.TRIANGLES, 0, 6);
     gl.bindVertexArray(null);
@@ -707,6 +1030,10 @@ export class WebGL2Backend implements RenderBackend {
       fullOutputHeight: fullH,
     };
 
+    // Display output space: P3 if canvas supports P3 and source is P3; Adobe RGB previews converted into display space
+    const displayOutputSpace: WorkingColorSpace =
+      this.sourceColorSpace === 'display-p3' && this.capabilities.displayP3Canvas ? 'display-p3' : 'srgb';
+
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, width, height);
     gl.disable(gl.SCISSOR_TEST);
@@ -716,12 +1043,17 @@ export class WebGL2Backend implements RenderBackend {
     const compareMode = options.compareMode ?? 'none';
     const splitPos = Math.min(1, Math.max(0, options.splitPosition ?? 0.5));
     const showClipping = Boolean(options.showClipping);
+    const softProof = options.softProof ?? 'off';
+    const showGamutWarning = Boolean(options.showGamutWarning);
 
     if (compareMode === 'original') {
-      this.bindAndDraw(adjustments, transform, fullTile, {
+      this.renderPipelineToTarget(null, width, height, adjustments, transform, fullTile, {
         flipOutputY: false,
         bypassGrade: true,
         showClipping: false,
+        outputColorSpace: displayOutputSpace,
+        softProof: 'off',
+        showGamutWarning: false,
         uncroppedForEditing: options.uncroppedForEditing,
       });
       return;
@@ -729,38 +1061,43 @@ export class WebGL2Backend implements RenderBackend {
 
     if (compareMode === 'split_original' || compareMode === 'split_ab') {
       const splitPx = Math.round(width * splitPos);
-      gl.enable(gl.SCISSOR_TEST);
 
-      // Left region [0, splitPx]: Original or Look B
       if (splitPx > 0) {
-        gl.scissor(0, 0, splitPx, height);
         if (compareMode === 'split_original' || !options.compareAdjustments) {
-          this.bindAndDraw(adjustments, transform, fullTile, {
+          this.renderPipelineToTarget(null, width, height, adjustments, transform, fullTile, {
             flipOutputY: false,
             bypassGrade: true,
             showClipping: false,
+            outputColorSpace: displayOutputSpace,
             uncroppedForEditing: options.uncroppedForEditing,
+            scissorRect: [0, 0, splitPx, height],
           });
         } else {
-          this.bindAndDraw(options.compareAdjustments, transform, fullTile, {
+          this.renderPipelineToTarget(null, width, height, options.compareAdjustments, transform, fullTile, {
             flipOutputY: false,
             bypassGrade: false,
             showClipping,
+            outputColorSpace: displayOutputSpace,
+            softProof,
+            showGamutWarning,
             uncroppedForEditing: options.uncroppedForEditing,
             lutOverride: options.compareLut ?? null,
+            scissorRect: [0, 0, splitPx, height],
           });
         }
       }
 
-      // Right region [splitPx, width]: Active Look A
       const rightW = width - splitPx;
       if (rightW > 0) {
-        gl.scissor(splitPx, 0, rightW, height);
-        this.bindAndDraw(adjustments, transform, fullTile, {
+        this.renderPipelineToTarget(null, width, height, adjustments, transform, fullTile, {
           flipOutputY: false,
           bypassGrade: false,
           showClipping,
+          outputColorSpace: displayOutputSpace,
+          softProof,
+          showGamutWarning,
           uncroppedForEditing: options.uncroppedForEditing,
+          scissorRect: [splitPx, 0, rightW, height],
         });
       }
 
@@ -768,37 +1105,15 @@ export class WebGL2Backend implements RenderBackend {
       return;
     }
 
-    // Standard single view
-    this.bindAndDraw(adjustments, transform, fullTile, {
+    this.renderPipelineToTarget(null, width, height, adjustments, transform, fullTile, {
       flipOutputY: false,
       bypassGrade: false,
       showClipping,
+      outputColorSpace: displayOutputSpace,
+      softProof,
+      showGamutWarning,
       uncroppedForEditing: options.uncroppedForEditing,
     });
-  }
-
-  private ensureReadFbo(width: number, height: number): void {
-    const gl = this.gl;
-    if (this.readFbo && this.readFboTex && this.readFboWidth === width && this.readFboHeight === height) {
-      return;
-    }
-    if (!this.readFbo) this.readFbo = gl.createFramebuffer();
-    if (!this.readFboTex) this.readFboTex = gl.createTexture();
-
-    gl.bindTexture(gl.TEXTURE_2D, this.readFboTex);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-
-    gl.bindFramebuffer(gl.FRAMEBUFFER, this.readFbo);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.readFboTex, 0);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.bindTexture(gl.TEXTURE_2D, null);
-
-    this.readFboWidth = width;
-    this.readFboHeight = height;
   }
 
   renderToPixels(
@@ -806,28 +1121,60 @@ export class WebGL2Backend implements RenderBackend {
     transform: TransformAdjustments,
     tile: TileRegion,
     lutOverride?: ParsedCubeLut | null,
+    outputColorSpace?: WorkingColorSpace,
   ): Uint8ClampedArray {
     const gl = this.gl;
     const w = Math.max(1, Math.round(tile.pixelWidth));
     const h = Math.max(1, Math.round(tile.pixelHeight));
 
-    this.ensureReadFbo(w, h);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, this.readFbo);
-    gl.viewport(0, 0, w, h);
-    gl.disable(gl.SCISSOR_TEST);
-
-    // uFlipOutputY = true so gl.readPixels row 0 corresponds to top row of ImageData!
-    this.bindAndDraw(adjustments, transform, tile, {
+    this.readFbo = this.ensureFbo(this.readFbo, w, h, false, false);
+    this.renderPipelineToTarget(this.readFbo.fbo, w, h, adjustments, transform, tile, {
       flipOutputY: true,
       bypassGrade: false,
       showClipping: false,
+      outputColorSpace: outputColorSpace ?? this.sourceColorSpace,
       lutOverride,
     });
 
     const out = new Uint8Array(w * h * 4);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.readFbo.fbo);
     gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, out);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     return new Uint8ClampedArray(out.buffer);
+  }
+
+  renderToFloatPixels(
+    adjustments: GradingAdjustments,
+    transform: TransformAdjustments,
+    tile: TileRegion,
+    lutOverride?: ParsedCubeLut | null,
+    outputColorSpace?: WorkingColorSpace,
+  ): Float32Array {
+    const gl = this.gl;
+    const w = Math.max(1, Math.round(tile.pixelWidth));
+    const h = Math.max(1, Math.round(tile.pixelHeight));
+
+    if (!this.capabilities.floatReadback) {
+      const u8 = this.renderToPixels(adjustments, transform, tile, lutOverride, outputColorSpace);
+      const f = new Float32Array(u8.length);
+      for (let i = 0; i < u8.length; i++) f[i] = u8[i] / 255;
+      return f;
+    }
+
+    const fboTarget = this.ensureFloat32ReadFbo(w, h);
+    this.renderPipelineToTarget(fboTarget.fbo, w, h, adjustments, transform, tile, {
+      flipOutputY: true,
+      bypassGrade: false,
+      showClipping: false,
+      outputColorSpace: outputColorSpace ?? this.sourceColorSpace,
+      lutOverride,
+    });
+
+    const out = new Float32Array(w * h * 4);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fboTarget.fbo);
+    gl.readPixels(0, 0, w, h, gl.RGBA, gl.FLOAT, out);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    return out;
   }
 
   sampleSourcePixel(
@@ -838,7 +1185,6 @@ export class WebGL2Backend implements RenderBackend {
     if (this.sourceWidth <= 0 || this.sourceHeight <= 0) return null;
     const gl = this.gl;
     const dims = computeTransformedDimensions(this.sourceWidth, this.sourceHeight, transform);
-    // Render a small 5x5 patch around (normX, normY) from original transformed input to average noise
     const patchSize = 5;
     const uStep = 1 / Math.max(1, dims.outputWidth);
     const vStep = 1 / Math.max(1, dims.outputHeight);
@@ -853,46 +1199,24 @@ export class WebGL2Backend implements RenderBackend {
       fullOutputHeight: dims.outputHeight,
     };
 
-    this.ensureReadFbo(patchSize, patchSize);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, this.readFbo);
-    gl.viewport(0, 0, patchSize, patchSize);
-    gl.disable(gl.SCISSOR_TEST);
-
-    // Bypass grading so white balance eyedropper samples true underlying image pixel!
-    const dummyAdj: GradingAdjustments = {
-      master_strength: 100,
-      light: { exposure_ev: 0, contrast: 0, highlights: 0, shadows: 0, whites: 0, blacks: 0, brilliance: 0, fade: 0 },
-      color: { temperature: 0, tint: 0, vibrance: 0, saturation: 0 },
-      hsl: {
-        red: { hue: 0, saturation: 0, lightness: 0 },
-        orange: { hue: 0, saturation: 0, lightness: 0 },
-        yellow: { hue: 0, saturation: 0, lightness: 0 },
-        green: { hue: 0, saturation: 0, lightness: 0 },
-        aqua: { hue: 0, saturation: 0, lightness: 0 },
-        blue: { hue: 0, saturation: 0, lightness: 0 },
-        purple: { hue: 0, saturation: 0, lightness: 0 },
-        magenta: { hue: 0, saturation: 0, lightness: 0 },
+    this.readFbo = this.ensureFbo(this.readFbo, patchSize, patchSize, false, false);
+    this.renderPipelineToTarget(
+      this.readFbo.fbo,
+      patchSize,
+      patchSize,
+      createDefaultAdjustments(),
+      transform,
+      tile,
+      {
+        flipOutputY: true,
+        bypassGrade: true,
+        showClipping: false,
+        outputColorSpace: this.sourceColorSpace,
       },
-      curves: { rgb: [[0, 0], [1, 1]], red: [[0, 0], [1, 1]], green: [[0, 0], [1, 1]], blue: [[0, 0], [1, 1]] },
-      color_wheels: {
-        shadows: { hue: 0, saturation: 0, luminance: 0 },
-        midtones: { hue: 0, saturation: 0, luminance: 0 },
-        highlights: { hue: 0, saturation: 0, luminance: 0 },
-        global: { hue: 0, saturation: 0, luminance: 0 },
-        blending: 50,
-        balance: 0,
-      },
-      details: { sharpness: 0, vignette: 0, grain: 0, grain_size: 35 },
-      lut: null,
-    };
-
-    this.bindAndDraw(dummyAdj, transform, tile, {
-      flipOutputY: true,
-      bypassGrade: true,
-      showClipping: false,
-    });
+    );
 
     const buf = new Uint8Array(patchSize * patchSize * 4);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.readFbo.fbo);
     gl.readPixels(0, 0, patchSize, patchSize, gl.RGBA, gl.UNSIGNED_BYTE, buf);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
 
@@ -908,10 +1232,7 @@ export class WebGL2Backend implements RenderBackend {
     return [sr / (count * 255), sg / (count * 255), sb / (count * 255)];
   }
 
-  computeHistogram(
-    adjustments: GradingAdjustments,
-    transform: TransformAdjustments,
-  ): HistogramData {
+  computeHistogram(adjustments: GradingAdjustments, transform: TransformAdjustments): HistogramData {
     const sampleEdge = 192;
     const dims = computeTransformedDimensions(this.sourceWidth || 1, this.sourceHeight || 1, transform);
     const aspect = dims.outputWidth / Math.max(1, dims.outputHeight);
@@ -949,15 +1270,17 @@ export class WebGL2Backend implements RenderBackend {
     this.canvas.removeEventListener('webglcontextrestored', this.handleRestoredBound);
 
     const gl = this.gl;
+    this.clearFbos();
     if (this.sourceTex) gl.deleteTexture(this.sourceTex);
     if (this.curveTex) gl.deleteTexture(this.curveTex);
     if (this.lutTex) gl.deleteTexture(this.lutTex);
     if (this.lutFallbackTex) gl.deleteTexture(this.lutFallbackTex);
-    if (this.readFboTex) gl.deleteTexture(this.readFboTex);
-    if (this.readFbo) gl.deleteFramebuffer(this.readFbo);
     if (this.vbo) gl.deleteBuffer(this.vbo);
     if (this.vao) gl.deleteVertexArray(this.vao);
-    if (this.program) gl.deleteProgram(this.program);
+    if (this.mainProgram) gl.deleteProgram(this.mainProgram);
+    if (this.denoiseProgram) gl.deleteProgram(this.denoiseProgram);
+    if (this.blurProgram) gl.deleteProgram(this.blurProgram);
+    if (this.compositeProgram) gl.deleteProgram(this.compositeProgram);
 
     this.cachedSource = null;
     this.activeLut = null;

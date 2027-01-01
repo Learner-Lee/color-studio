@@ -60,9 +60,9 @@ describe('CGP v1.0 Protocol & Fault-Tolerant Parser', () => {
     expect(res.warnings.some((w) => w.code === 'repaired')).toBe(true);
   });
 
-  it('maps common LLM aliases, clamps out-of-range numbers, sanitizes curves, and safely skips Phase 2 spatial params', () => {
+  it('maps common LLM aliases, clamps out-of-range numbers, sanitizes curves, and validates Phase 2 spatial params', () => {
     const messy = JSON.stringify({
-      schema_version: '1.0.0',
+      schema_version: '1.1.0',
       recommendations: [
         {
           id: 'messy_test',
@@ -78,6 +78,7 @@ describe('CGP v1.0 Protocol & Fault-Tolerant Parser', () => {
             },
             hsl: {
               cyan: { hue: 15, luminance: 20 }, // aliases cyan->aqua, luminance->lightness
+              unknown_band: { hue: 10 }, // ignored warning
             },
             curves: {
               master: [
@@ -88,8 +89,10 @@ describe('CGP v1.0 Protocol & Fault-Tolerant Parser', () => {
             },
             details: {
               sharpen: 30, // alias -> sharpness
-              clarity: 25, // Phase 2 -> safely skipped with warning
-              dehaze: 10,
+              clarity: 25, // Phase 2 first-class spatial param!
+              texture: -15,
+              de_haze: 18, // alias -> dehaze
+              noise_reduction: 35, // alias -> denoise
             },
           },
         },
@@ -107,6 +110,10 @@ describe('CGP v1.0 Protocol & Fault-Tolerant Parser', () => {
     expect(adj.hsl.aqua.hue).toBe(15);
     expect(adj.hsl.aqua.lightness).toBe(20);
     expect(adj.details.sharpness).toBe(30);
+    expect(adj.details.clarity).toBe(25);
+    expect(adj.details.texture).toBe(-15);
+    expect(adj.details.dehaze).toBe(18);
+    expect(adj.details.denoise).toBe(35);
     expect(adj.curves.rgb[0][0]).toBe(0);
     expect(adj.curves.rgb[2][0]).toBe(1);
     expect(adj.curves.rgb[1][0]).toBeCloseTo(128 / 255, 3);
