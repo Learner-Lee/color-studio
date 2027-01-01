@@ -38,6 +38,12 @@
 2. **10-bit HDR（HLG / PQ）视频与 iPhone HDR Gain Map 照片输出**：受限于当前浏览器 WebGL/WebGPU 常规视频编码管线，预览与导出均在高精度浮点空间完成 **BT.2100 → Rec.709 SDR Tone Mapping** 并输出标准 8-bit H.264 MP4（原始 HDR 素材永不被覆盖）；照片支持真 16-bit PNG 无损导出。
 3. **非 AAC / Opus 音轨（如部分相机录制的无压缩 LPCM / AC-3 音轨）**：MP4 零重编码直通仅支持 AAC（`mp4a`）与 Opus；若遇到其他音轨编码，导出面板与结果卡片会如实提示音轨限制。
 4. **个别最新机型专有高效率 RAW 压缩（如部分 Nikon HE/HE* NEF）**：若当前 LibRaw 0.22.1 无法解压，将诚实报错并建议转为标准 DNG。
+5. **Phase 4 可选 BYOK 浏览器直连与 CORS 边界**：
+   - **默认零 Key 手动模式**：永远 0 外网请求、无任何跨域或密钥限制。
+   - **Google Gemini**：官方 REST 接口原生支持浏览器 CORS 直连，API Key 通过 `x-goog-api-key` 请求头传递（不拼入 URL）。
+   - **OpenAI / 兼容网关**：支持自定义 Base URL（如 OpenRouter、One-API、自建反代或本地 `http://127.0.0.1` Ollama）；若第三方网关未开放浏览器 CORS，需在网关配置 `Access-Control-Allow-Origin` 或改用手动模式。
+   - **Anthropic Claude**：自动附带官方 `anthropic-dangerous-direct-browser-access: true` 请求头；若受网络或企业策略限制，可配置自建 HTTPS 反向代理 Base URL。
+   - **Web Crypto 加密密钥库**：需要安全上下文（HTTPS 或 `localhost`）；在禁用 `localStorage` 的受限无痕模式中自动回退为仅内存会话模式并诚实提示。
 
 ---
 

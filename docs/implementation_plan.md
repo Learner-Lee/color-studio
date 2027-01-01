@@ -201,10 +201,11 @@ AI_Color_Grading_Studio/
 - [x] **M3.5 统一视频视口与工作台 UI**：提供不遮挡画面的视频播放控制条（播放/暂停、逐帧步进、进度拖拽、静音、抽帧 AI 入口）、色彩面板 Log/HDR IDT 选择器、AI 视频关键帧工作流弹窗与视频导出弹窗。
 - [x] **M3.6–M3.7 自动化回归与线上发布**：27/27 Vitest 单元/集成测试 + 9/9 Playwright 真实浏览器照片/RAW/批量/视频全流程测试通过，已推送 GitHub `origin/main` 并部署上线至 `https://web.alenli.cn/about/color-studio/`。
 
-### Phase 4：可选 BYOK AI 自动化
-- 支持用户自带 API Key（Gemini / ChatGPT / Claude），本地加密/可选仅会话保存。
-- 明确告知每次请求发送的压缩分析图与文本内容，绝不上传原图。
-- 一键获取推荐方案、参考图自动匹配、对话式连续微调与异常参数自动校验修正。
+### Phase 4：可选 BYOK AI 自动化（已完成并上线）
+- [x] **M4.1 纯前端多模型 BYOK 适配器与加密密钥库**：保留「零 Key 外部复制粘贴」为默认主流程不变，新增 Google Gemini（`x-goog-api-key` 请求头直连）、OpenAI / OpenAI 兼容网关（可自定义 Base URL 与 Model ID）及 Anthropic Claude（`anthropic-dangerous-direct-browser-access: true` + 诚实 CORS 反代指引）适配器；API Key 默认仅存于内存会话，可选基于 Web Crypto API（PBKDF2-SHA256 150,000 次迭代 + AES-256-GCM 随机 Salt/IV）本地加密持久化并支持一键清空，绝不写入项目/配方 JSON 或 URL Hash。
+- [x] **M4.2 画质自动质检与异常参数软修正引擎**：结合 CGP 参数校验与真实 GPU 直方图裁剪统计，自动检出极端曝光、高光过曝、暗部死黑、过饱和、肤色偏色、反相/过陡曲线、视频局部空间滤镜过强及极端色轮染色，提供确定性一键本地软修正（含曲线对角线安全包络单调规整与重度过曝回收）以及可选 BYOK「AI 自动纠偏重生成」。
+- [x] **M4.3–M4.4 隐私审查闸门、四大自动化工作流与多轮对话微调 UI**：每次 BYOK 外发前强制弹出审查确认弹窗（展示目标服务商域名、Endpoint URL、所有 ≤1280px 去 EXIF/GPS 压缩分析图/视频 Contact Sheet/参考图/BEFORE|AFTER 对比图缩略图与完整 Prompt，支持 `AbortController` 随时中止），完整支持一键智能推荐、自然语言风格生成、参考图自动色彩匹配、多轮对话式连续迭代微调（每轮可切换/撤销）。
+- [x] **M4.5–M4.6 全面自动化测试、文档更新与线上发布**：33/33 Vitest 单元/集成测试 + 11/11 Playwright 真实浏览器 E2E 测试（含 Mock Gemini/OpenAI/Claude 拦截校验零原图/GPS 外泄、真实 AES-GCM 加密库、隐私确认闸门、质检软修正、多轮对话撤销与 390px 零横向溢出），已推送 GitHub `origin/main` 并部署上线至 `https://web.alenli.cn/about/color-studio/`。
 
 ---
 
