@@ -134,14 +134,29 @@ export async function decryptSecretPayload(
   }
 }
 
+function getSafeStorage(): Storage | null {
+  try {
+    if (typeof window === 'undefined') return null;
+    const storage = window.localStorage;
+    if (!storage || typeof storage.getItem !== 'function' || typeof storage.setItem !== 'function') {
+      return null;
+    }
+    return storage;
+  } catch {
+    return null;
+  }
+}
+
 export function saveEncryptedVault(record: EncryptedVaultRecord): void {
-  if (typeof localStorage === 'undefined') return;
-  localStorage.setItem(VAULT_STORAGE_KEY, JSON.stringify(record));
+  const storage = getSafeStorage();
+  if (!storage) return;
+  storage.setItem(VAULT_STORAGE_KEY, JSON.stringify(record));
 }
 
 export function loadEncryptedVault(): EncryptedVaultRecord | null {
-  if (typeof localStorage === 'undefined') return null;
-  const raw = localStorage.getItem(VAULT_STORAGE_KEY);
+  const storage = getSafeStorage();
+  if (!storage) return null;
+  const raw = storage.getItem(VAULT_STORAGE_KEY);
   if (!raw) return null;
   try {
     const parsed = JSON.parse(raw) as EncryptedVaultRecord;
@@ -165,8 +180,9 @@ export function hasEncryptedVault(): boolean {
 }
 
 export function clearEncryptedVault(): void {
-  if (typeof localStorage === 'undefined') return;
-  localStorage.removeItem(VAULT_STORAGE_KEY);
+  const storage = getSafeStorage();
+  if (!storage) return;
+  storage.removeItem(VAULT_STORAGE_KEY);
 }
 
 /**

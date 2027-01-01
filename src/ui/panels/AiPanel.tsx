@@ -2,18 +2,23 @@ import React, { useState } from 'react';
 import {
   AlertCircle,
   BookmarkPlus,
+  Bot,
   Check,
   ChevronDown,
   ChevronUp,
+  Lock,
   RotateCcw,
   Share2,
+  ShieldCheck,
   Sparkles,
   SplitSquareHorizontal,
 } from 'lucide-react';
 import { encodeRecipeToHash } from '../../core/cgp/shareCodec';
 import { BUILT_IN_STYLE_PRESETS } from '../../core/cgp/presets';
+import { AI_PROVIDER_CATALOG } from '../../core/ai/providers';
 import { useStudioStore } from '../../store/useStudioStore';
 import { StudioSlider } from '../components/StudioSlider';
+import { QualityAuditCard } from '../components/QualityAuditCard';
 
 export const AiPanel: React.FC = () => {
   const [showAnalysis, setShowAnalysis] = useState(false);
@@ -37,10 +42,17 @@ export const AiPanel: React.FC = () => {
   const setMasterStrength = useStudioStore((s) => s.setMasterStrength);
   const commitHistory = useStudioStore((s) => s.commitHistory);
   const setIsInteracting = useStudioStore((s) => s.setIsInteracting);
-  const setActiveModal = useStudioStore((s) => s.setActiveModal);
+  const openAiModal = useStudioStore((s) => s.openAiModal);
+  const runQualityAuditNow = useStudioStore((s) => s.runQualityAuditNow);
+  const aiProviderConfig = useStudioStore((s) => s.aiProviderConfig);
+  const hasEncryptedAiVault = useStudioStore((s) => s.hasEncryptedAiVault);
+  const aiVaultLocked = useStudioStore((s) => s.aiVaultLocked);
   const resetAllAdjustments = useStudioStore((s) => s.resetAllAdjustments);
   const saveCurrentAsPreset = useStudioStore((s) => s.saveCurrentAsPreset);
   const pushToast = useStudioStore((s) => s.pushToast);
+
+  const hasByokKey = Boolean(aiProviderConfig.apiKey.trim());
+  const byokProviderName = AI_PROVIDER_CATALOG[aiProviderConfig.provider].shortLabel;
 
   const activeRec =
     cgpDocument?.recommendations.find((r) => r.id === activeRecommendationId) ?? null;
@@ -62,11 +74,11 @@ export const AiPanel: React.FC = () => {
 
   return (
     <div className="space-y-3" data-testid="panel-ai">
-      {/* Primary AI Workflow CTA */}
+      {/* Primary AI Workflow CTA (Default Zero-Key Manual Flow) */}
       <div className="flex items-center gap-2">
         <button
           type="button"
-          onClick={() => setActiveModal('ai')}
+          onClick={() => openAiModal('prompt')}
           className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 px-3.5 py-2.5 text-xs font-semibold text-black shadow-lg shadow-amber-500/20 active:scale-[0.99] transition-transform"
           data-testid="btn-open-ai-modal"
         >
@@ -95,6 +107,47 @@ export const AiPanel: React.FC = () => {
           <BookmarkPlus className="h-4 w-4" />
         </button>
       </div>
+
+      {/* Optional Phase 4 BYOK Automation & Quality Audit Quick Actions */}
+      <div className="flex items-center gap-1.5">
+        <button
+          type="button"
+          onClick={() => openAiModal('byok')}
+          className={`flex min-w-0 flex-1 items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-[11px] font-medium transition-colors ${
+            hasByokKey
+              ? 'border-emerald-400/35 bg-emerald-500/10 text-emerald-200 hover:bg-emerald-500/15'
+              : 'border-white/10 bg-white/[0.03] text-zinc-300 hover:bg-white/[0.07]'
+          }`}
+          data-testid="btn-open-byok-modal"
+        >
+          {hasEncryptedAiVault && aiVaultLocked ? (
+            <Lock className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+          ) : (
+            <Bot className={`h-3.5 w-3.5 shrink-0 ${hasByokKey ? 'text-emerald-400' : 'text-amber-400'}`} />
+          )}
+          <span className="truncate">
+            {hasByokKey
+              ? `BYOK 直连 (${byokProviderName}) · 对话微调`
+              : hasEncryptedAiVault && aiVaultLocked
+                ? 'BYOK 直连（已加密锁定）'
+                : 'BYOK 自带 Key 自动调色 / 对话'}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => runQualityAuditNow()}
+          title="执行本地参数与直方图画质检测"
+          className="flex shrink-0 items-center gap-1 rounded-xl border border-white/10 bg-white/[0.03] px-2.5 py-2 text-[11px] font-medium text-zinc-300 hover:bg-white/[0.07] hover:text-white"
+          data-testid="btn-run-quality-audit"
+        >
+          <ShieldCheck className="h-3.5 w-3.5 text-sky-400" />
+          <span>质检</span>
+        </button>
+      </div>
+
+      {/* Live Post-AI / Manual Quality Audit Card */}
+      <QualityAuditCard />
 
       {/* External AI Recommendations (when imported from Gemini / ChatGPT / Claude) */}
       {cgpDocument && cgpDocument.recommendations.length > 0 && (

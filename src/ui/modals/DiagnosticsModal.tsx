@@ -1,5 +1,6 @@
 import React from 'react';
 import { Cpu, Film, ShieldCheck, Info, X, Palette } from 'lucide-react';
+import { AI_PROVIDER_CATALOG } from '../../core/ai/providers';
 import { PreferredRenderBackend, WorkingColorSpace } from '../../core/engine/RenderBackend';
 import { useStudioStore } from '../../store/useStudioStore';
 
@@ -11,6 +12,9 @@ export const DiagnosticsModal: React.FC = () => {
   const inputColorSpaceOverride = useStudioStore((s) => s.inputColorSpaceOverride);
   const media = useStudioStore((s) => s.media);
   const videoMedia = useStudioStore((s) => s.videoMedia);
+  const aiProviderConfig = useStudioStore((s) => s.aiProviderConfig);
+  const hasEncryptedAiVault = useStudioStore((s) => s.hasEncryptedAiVault);
+  const aiVaultLocked = useStudioStore((s) => s.aiVaultLocked);
   const setActiveModal = useStudioStore((s) => s.setActiveModal);
   const setPreferredBackend = useStudioStore((s) => s.setPreferredBackend);
   const setInputColorSpaceOverride = useStudioStore((s) => s.setInputColorSpaceOverride);
@@ -272,13 +276,22 @@ export const DiagnosticsModal: React.FC = () => {
           )}
 
           {/* Privacy Architecture Guarantee */}
-          <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/10 p-3 space-y-1 text-emerald-200/90">
-            <div className="flex items-center gap-1.5 font-semibold text-emerald-300">
-              <ShieldCheck className="h-4 w-4" />
-              <span>纯前端本地隐私承诺</span>
+          <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/10 p-3 space-y-1.5 text-emerald-200/90">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 font-semibold text-emerald-300">
+                <ShieldCheck className="h-4 w-4" />
+                <span>纯前端本地隐私承诺与 BYOK 状态</span>
+              </div>
+              <span className="rounded bg-black/30 px-1.5 py-0.5 font-mono text-[10px] text-emerald-200">
+                {aiProviderConfig.apiKey.trim()
+                  ? `BYOK: ${AI_PROVIDER_CATALOG[aiProviderConfig.provider].shortLabel} (会话就绪)`
+                  : hasEncryptedAiVault && aiVaultLocked
+                    ? 'BYOK: 加密库已锁定'
+                    : 'BYOK: 未启用 (0 外网请求)'}
+              </span>
             </div>
             <p className="text-[11px] leading-relaxed">
-              所有图像解码（含 LibRaw WASM RAW 解码）、GPU 调色、3D LUT 运算、直方图、分块导出与 IndexedDB 存储均在您的设备浏览器本地完成。本应用不设业务后端、不上传您的照片、不接入追踪统计，且支持 PWA 离线运行。
+              所有图像/RAW/视频解码、GPU 调色、3D LUT、直方图、分块与视频导出及 IndexedDB 存储均在本地浏览器完成。未主动启用 BYOK 时不产生任何外网请求；即便您主动配置自有 API Key 并通过「发送前审查弹窗」确认，也仅由浏览器直连发送已剥离 EXIF/GPS 的 ≤1280px 压缩分析图，原片永不上传至任何服务器。
             </p>
           </div>
         </div>

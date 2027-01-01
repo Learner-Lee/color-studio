@@ -30,6 +30,7 @@ import { DetailsPanel } from './panels/DetailsPanel';
 import { LutPanel } from './panels/LutPanel';
 import { CropPanel } from './panels/CropPanel';
 import { AiWorkflowModal } from './modals/AiWorkflowModal';
+import { AiPrivacyConsentModal } from './modals/AiPrivacyConsentModal';
 import { ExportModal } from './modals/ExportModal';
 import { ProjectsModal } from './modals/ProjectsModal';
 import { DiagnosticsModal } from './modals/DiagnosticsModal';
@@ -494,6 +495,7 @@ export const StudioApp: React.FC = () => {
       {activeModal === 'projects' && <ProjectsModal captureThumbnail={() => captureThumbRef.current()} />}
       {activeModal === 'diagnostics' && <DiagnosticsModal />}
       {activeModal === 'batch' && <BatchModal />}
+      <AiPrivacyConsentModal />
 
       {/* Toast Stack */}
       {toasts.length > 0 && (

@@ -18,6 +18,8 @@ import { buildVideoContactSheet, extractVideoKeyframes } from './core/media/vide
 import { inspectVideoFile } from './core/media/videoMetadata';
 import { probeVideoCapabilities } from './core/media/videoCapabilities';
 import { createZipBytes } from './core/storage/zipWriter';
+import { encryptSecretPayload, decryptSecretPayload } from './core/ai/keyVault';
+import { auditGradingQuality, autoFixGradingQuality } from './core/ai/qualityInspector';
 
 declare global {
   interface Window {
@@ -39,6 +41,10 @@ declare global {
       inspectVideoFile: typeof inspectVideoFile;
       probeVideoCapabilities: typeof probeVideoCapabilities;
       createZipBytes: typeof createZipBytes;
+      encryptSecretPayload: typeof encryptSecretPayload;
+      decryptSecretPayload: typeof decryptSecretPayload;
+      auditGradingQuality: typeof auditGradingQuality;
+      autoFixGradingQuality: typeof autoFixGradingQuality;
       Mp4Muxer: typeof Muxer;
       Mp4ArrayBufferTarget: typeof ArrayBufferTarget;
     };
@@ -63,6 +69,10 @@ window.__COLOR_STUDIO_ENGINE__ = {
   inspectVideoFile,
   probeVideoCapabilities,
   createZipBytes,
+  encryptSecretPayload,
+  decryptSecretPayload,
+  auditGradingQuality,
+  autoFixGradingQuality,
   Mp4Muxer: Muxer,
   Mp4ArrayBufferTarget: ArrayBufferTarget,
 };

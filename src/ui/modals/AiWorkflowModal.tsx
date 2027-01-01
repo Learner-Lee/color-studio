@@ -30,7 +30,8 @@ import {
   shareOrDownloadFile,
 } from '../../core/media/aiHandoff';
 import { buildVideoContactSheet } from '../../core/media/videoKeyframes';
-import { useStudioStore } from '../../store/useStudioStore';
+import { AiModalTab, useStudioStore } from '../../store/useStudioStore';
+import { ByokDirectWorkspace } from '../components/ByokDirectWorkspace';
 
 const MODES: Array<{ id: AiPromptMode; label: string; desc: string }> = [
   { id: 'smart_recommend', label: '智能推荐', desc: '自动分析画面并生成 4 套自适应方案' },
@@ -40,7 +41,9 @@ const MODES: Array<{ id: AiPromptMode; label: string; desc: string }> = [
 ];
 
 export const AiWorkflowModal: React.FC = () => {
-  const [stepTab, setStepTab] = useState<'prompt' | 'import' | 'export_json'>('prompt');
+  const aiModalInitialTab = useStudioStore((s) => s.aiModalInitialTab);
+  const hasByokKey = useStudioStore((s) => Boolean(s.aiProviderConfig.apiKey.trim()));
+  const [stepTab, setStepTab] = useState<AiModalTab>(aiModalInitialTab);
   const [mode, setMode] = useState<AiPromptMode>('smart_recommend');
   const [styleRequest, setStyleRequest] = useState('');
   const [refineRequest, setRefineRequest] = useState('');
@@ -273,36 +276,53 @@ export const AiWorkflowModal: React.FC = () => {
         </div>
 
         {/* Step Tabs */}
-        <div className="grid grid-cols-3 gap-1 border-b border-white/10 bg-black/20 p-2">
+        <div className="grid grid-cols-4 gap-1 border-b border-white/10 bg-black/20 p-2">
           <button
             type="button"
             onClick={() => setStepTab('prompt')}
-            className={`rounded-lg py-2 text-xs font-semibold transition-colors ${
+            className={`whitespace-nowrap rounded-lg px-1 py-2 text-[11px] font-semibold transition-colors sm:text-xs ${
               stepTab === 'prompt' ? 'bg-amber-500 text-black' : 'text-zinc-300 hover:bg-white/5'
             }`}
             data-testid="ai-tab-prompt"
           >
-            1. 复制 Prompt
+            1. 手动 Prompt
           </button>
           <button
             type="button"
             onClick={() => setStepTab('import')}
-            className={`rounded-lg py-2 text-xs font-semibold transition-colors ${
+            className={`whitespace-nowrap rounded-lg px-1 py-2 text-[11px] font-semibold transition-colors sm:text-xs ${
               stepTab === 'import' ? 'bg-amber-500 text-black' : 'text-zinc-300 hover:bg-white/5'
             }`}
             data-testid="ai-tab-import"
           >
-            2. 粘贴 JSON 方案
+            2. 粘贴 JSON
+          </button>
+          <button
+            type="button"
+            onClick={() => setStepTab('byok')}
+            className={`flex items-center justify-center gap-1 whitespace-nowrap rounded-lg px-1 py-2 text-[11px] font-semibold transition-colors sm:text-xs ${
+              stepTab === 'byok' ? 'bg-amber-500 text-black' : 'text-zinc-300 hover:bg-white/5'
+            }`}
+            data-testid="ai-tab-byok"
+          >
+            <span>BYOK 直连</span>
+            {hasByokKey && (
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  stepTab === 'byok' ? 'bg-black' : 'bg-emerald-400'
+                }`}
+              />
+            )}
           </button>
           <button
             type="button"
             onClick={() => setStepTab('export_json')}
-            className={`rounded-lg py-2 text-xs font-semibold transition-colors ${
+            className={`whitespace-nowrap rounded-lg px-1 py-2 text-[11px] font-semibold transition-colors sm:text-xs ${
               stepTab === 'export_json' ? 'bg-amber-500 text-black' : 'text-zinc-300 hover:bg-white/5'
             }`}
             data-testid="ai-tab-export-json"
           >
-            当前配方 JSON
+            配方 JSON
           </button>
         </div>
 
@@ -617,12 +637,14 @@ export const AiWorkflowModal: React.FC = () => {
             </div>
           )}
 
+          {stepTab === 'byok' && <ByokDirectWorkspace />}
+
           {stepTab === 'export_json' && (
             <div className="space-y-3">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-1.5 text-xs text-zinc-300">
                   <FileJson className="h-4 w-4 text-amber-400" />
-                  <span>当前稀疏 CGP v1.0 调色参数（仅含非默认值）</span>
+                  <span>当前稀疏 CGP v1.2 调色参数（绝不含 API Key）</span>
                 </div>
                 <div className="flex gap-1.5">
                   <button
