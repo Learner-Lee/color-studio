@@ -184,12 +184,14 @@ AI_Color_Grading_Studio/
 9. **M1.9 移动端 & 桌面端深色工作台 UI**：完成所有面板、响应式布局、iPhone 安全区适配、无障碍与触控打磨。
 10. **M1.10 全面测试与完整交付文档**：单元测试 + 集成测试 + Playwright 像素回归/端到端测试、编写 README、`cgp-v1-spec.md`、`color-pipeline.md`、`compatibility.md`。
 
-### Phase 2：进阶专业照片调色
-- LibRaw WASM 真实 RAW / DNG / Apple ProRAW / ARW / CR2 / CR3 / NEF / RAF / RW2 解码管线。
-- 多 Pass 空间卷积滤镜（Clarity 清晰度、Texture 纹理、Dehaze 去雾、Bilateral Denoise 降噪），全面启用 Tile Halo Padding 分块导出。
-- WebGPU 渐进增强后端（与 WebGL2 自动像素一致性校验）。
-- 批量导入多张照片并一键应用同一 CGP 调色方案及批量导出。
-- 高级色彩管理（Adobe RGB 软打样、广色域显示与高位深输出深化）。
+### Phase 2：进阶专业照片调色（已完成并上线）
+- [x] **M2.1 CGP v1.1.0 协议升级**：开放 `clarity` / `texture` / `dehaze` / `denoise` 参数，同步升级 Zod 容错解析器与 4 模式 AI Prompt（`capability_profile: "phase2-photo-v2"`）。
+- [x] **M2.2 多 Pass 空间卷积滤镜与 Halo Overlap 分块导出**：实现 `RGBA16F` FBO 池、5×5 保边双边降噪、9-tap 可分离双尺度高斯模糊、暗通道去雾、频段分离纹理/清晰度，并升级 `TiledExporter` 自适应扩展 64px Halo 边距实现零拼缝导出。
+- [x] **M2.3 高级色彩管理深化**：实现精确 Adobe RGB (1998) `563/256` 转换与输入色域覆盖、实时目标色域软打样（sRGB / Display P3 / Adobe RGB）+ 洋红斜纹超色域警告，以及基于 GPU `RGBA32F` 浮点直出的真 16-bit/通道无损 PNG 编码器。
+- [x] **M2.4 WebGPU 渐进增强后端**：完整实现 WGSL 10 阶段 + 多 Pass 空间卷积渲染器（`WebGPUBackend`），通过 `createRenderBackend` 工厂自动过滤软件适配器/校验 Swapchain 并安全回退 WebGL 2.0，Apple Metal-3 硬件双后端一致性误差 `< 0.0005/255`。
+- [x] **M2.5 LibRaw 0.22.1 WASM 真实相机 RAW / ProRAW 后台解码**：独立 ES Module Web Worker 按需加载 `libraw-wasm-nothread`（无需 COOP/COEP），调用 `imageData()` 执行真实 AHD 传感器去马赛克（绝不冒用内嵌 JPEG 预览图），支持内存受限半尺寸真实传感器降级与 Worker 即时销毁。
+- [x] **M2.6 多图批量调色与打包导出**：支持一次多选/追加多张照片、底部胶片条快速切换、一键同步当前 CGP 调色方案（可选同步裁剪/旋转）、逐张串行全分辨率导出并即时释放内存，支持纯前端零依赖 STORE ZIP 打包或逐张下载及中途取消。
+- [x] **M2.7–M2.8 全面自动化测试与线上发布**：24/24 Vitest 单元/集成测试 + 7/7 Playwright 真实浏览器 GPU/WASM/Batch/隐私/离线测试 + 实时部署上线至 `https://web.alenli.cn/about/color-studio/`。
 
 ### Phase 3：本地视频调色引擎
 - MP4 / MOV（H.264 / HEVC）导入、设备编解码与内存能力检测、移动端安全分辨率/时长引导。

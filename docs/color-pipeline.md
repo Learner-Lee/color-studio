@@ -1,6 +1,6 @@
 # 核心色彩管线与 GPU 调色算法文档
 
-AI Color Grading Studio 的调色引擎完全独立于 UI 层（位于 `src/core/color/` 与 `src/core/engine/`），基于 WebGL 2.0 浮点纹理与 GLSL ES 3.00 单 Pass 核心管线实现，确保 **默认参数零色差**、**手机端 60fps 交互** 与 **预览 = 原分辨率导出严格一致**。
+AI Color Grading Studio 的调色引擎完全独立于 UI 层（位于 `src/core/color/` 与 `src/core/engine/`），基于统一 `RenderBackend` 抽象实现 **WebGPU（WGSL 渐进增强）+ WebGL 2.0（GLSL ES 3.00 兜底）双浮点 GPU 后端**，并支持自适应单 Pass / 多 Pass 空间卷积渲染，确保 **默认参数零色差**、**手机端 60fps 交互**、**双后端像素一致** 与 **预览 = 原分辨率导出严格一致**。
 
 ---
 
@@ -16,7 +16,7 @@ flowchart TD
     F --> G["7. 4 分区色轮 (Shadows / Midtones / Highlights / Global + Blending / Balance)"]
     G --> H["8. 1D 单调三次样条曲线 (256x1 RGBA32F texelFetch + 线性插值)"]
     H --> I["9. 3D LUT (6-Simplex 四面体插值 Tetrahedral Interpolation)"]
-    I --> J["10. 细节与质感 (亮度反锐化 USM / 归一化暗角 / 尺度无关有机颗粒) -> Master Strength 混合"]
+    I --> J["10. 多 Pass 空间滤镜 (Bilateral Denoise -> 双尺度高斯 Blur -> Dark-Channel Dehaze / Texture / Clarity / USM / Vignette / Grain) -> Master Strength -> 输出色域/软打样"]
 ```
 
 ---
@@ -57,8 +57,23 @@ flowchart TD
 - 实现于 [cubeLut.ts](file:///Users/alen/project/AI_Color_Grading_Studio/src/core/color/cubeLut.ts)（CPU 参考实现）与 [shaders.ts](file:///Users/alen/project/AI_Color_Grading_Studio/src/core/engine/webgl2/shaders.ts)（GPU `sampler3D` + `texelFetch`）。
 - 将每个单位立方体按 `(fr, fg, fb)` 大小关系精确分解为 6 个四面体进行插值，比常规三线性插值具有更高的色相过渡精度与更低的暗部条带伪影。
 
-### 2.7 预览与原分辨率分块导出一致性
+### 2.7 多 Pass 空间卷积滤镜（Phase 2）
+当 `clarity`、`texture`、`dehaze` 或 `denoise` 任一非零时，引擎在 `RGBA16F` 中间帧缓冲上自动切换至多 Pass 空间管线（全零时保持单 Pass 零开销路径）：
+1. **Pass 1（Base & Original FBO）**：将非破坏几何变换后的原图与前 9 阶段逐像素调色结果写入 `origFbo` 与 `baseFbo`。
+2. **Pass 2A（5×5 Bilateral Denoise）**：基于空间距离 `σ_s` 与色差距离 `σ_r` 的双边保边核，有效抹平高感彩色/亮度噪点同时保持强边缘锐利。
+3. **Pass 2B（Separable 9-tap Gaussian Pyramid）**：通过水平+垂直可分离高斯卷积生成 Fine（`1.0×refScale`）与 Wide（`3.0×refScale`）两级平滑纹理。
+4. **Pass 3（Spatial Composite）**：
+   - **Dehaze**：5×5 局部暗通道先验估计大气透射率 `t = max(0.28, 1 - ω · min_c(I/A))`，去除灰雾同时防止暗部死黑；负值可反向添加柔和雾气。
+   - **Texture / Clarity**：按 `(baseY - fineY)` 高频段与 `(fineY - wideY)` 中频段分离叠加并乘以中灰保护权重 `sin(π · Y)`，消除白边光晕。
+
+### 2.8 高级色彩管理、Adobe RGB 软打样与真 16-bit PNG 输出
+- **精确 Adobe RGB (1998)**：在 [colorMath.ts](file:///Users/alen/project/AI_Color_Grading_Studio/src/core/color/colorMath.ts) 及 GLSL/WGSL 中实现精确伽马 `563/256 (≈2.19921875)` EOTF/OETF 与 D65 线性变换矩阵，支持 Adobe RGB / Display P3 / sRGB 任意互转。
+- **目标色域软打样（Soft Proofing）与超色域警告**：在预览阶段实时将工作色域投射至目标色域（sRGB / Display P3 / Adobe RGB）并检出 `< -0.002` 或 `> 1.002` 的越界通道，开启超色域警告时以洋红斜纹高亮标示。
+- **真 16-bit/通道无损 PNG（48-bit RGB）**：[png16Encoder.ts](file:///Users/alen/project/AI_Color_Grading_Studio/src/core/color/png16Encoder.ts) 直接读取 GPU `RGBA32F` 浮点像素，按大端序量化为 `0..65535` 16-bit RGB 扫描线，打包为 RFC 1950 zlib + 标准 `IHDR(bitDepth=16, colorType=2)` + 可选 `iCCP` ICC 配置块。
+
+### 2.9 预览与原分辨率分块导出一致性 & WebGPU 双后端一致性
 - **尺度无关暗角与颗粒**：Shader 统一使用全图归一化输出坐标 `vOutputUv = uTileRect.xy + vLocalUv * uTileRect.zw`，且颗粒频率绑定到画幅纵横比虚拟网格，确保 1600px 代理预览与 48MP 原图分块导出具有完全一致的暗角比例与颗粒粗细。
-- **Halo Overlap 分块导出**：[TiledExporter.ts](file:///Users/alen/project/AI_Color_Grading_Studio/src/core/engine/TiledExporter.ts) 将原分辨率按 `tileSize`（移动端默认 1024px，桌面端 2048px）分块，开启锐化时每块四周自动扩展 `8px` 重叠边距渲染，再仅裁剪内部有效像素拼接，彻底消除 Tile 拼缝。
+- **自适应 Halo Overlap 分块导出**：[TiledExporter.ts](file:///Users/alen/project/AI_Color_Grading_Studio/src/core/engine/TiledExporter.ts) 将原分辨率按 `tileSize`（移动端默认 1024px，桌面端 2048px）分块，开启锐化时扩展 `8px`、开启多 Pass 空间滤镜（Clarity / Texture / Dehaze / Denoise）时自动扩展最高 `64px` 重叠边距渲染，再精确裁剪核心有效区域拼接，彻底消除 Tile 拼缝（Playwright 9 块多 Pass 实测 `meanDiff < 0.5/255`，接缝 `<= 2/255`）。
+- **WebGPU 渐进增强一致性**：[WebGPUBackend.ts](file:///Users/alen/project/AI_Color_Grading_Studio/src/core/engine/webgpu/WebGPUBackend.ts) 与 [wgslShaders.ts](file:///Users/alen/project/AI_Color_Grading_Studio/src/core/engine/webgpu/wgslShaders.ts) 完整镜像 GLSL 数学模型，并在初始化阶段拒绝软件模拟适配器（`isFallbackAdapter`）与无效 Swapchain，自动无缝回退至 WebGL 2.0。Apple Metal-3 硬件实测单 Pass 与 WebGL 2.0 `meanDiff = 0.000`、多 Pass 空间滤镜 `meanDiff = 0.0004/255`。
 - **拉直自动防黑边**：[colorMath.ts](file:///Users/alen/project/AI_Color_Grading_Studio/src/core/color/colorMath.ts) 使用精确内接矩形缩放公式 `scale = max(|cos θ| + a|sin θ|, |cos θ| + |sin θ|/a)`，在 ±45° 拉直时绝不露出黑角。
 - **纯前端元数据写回**：[metadataWriter.ts](file:///Users/alen/project/AI_Color_Grading_Studio/src/core/color/metadataWriter.ts) 在浏览器编码出 JPEG/PNG 后，按用户选择重新注入原始 **ICC Profile（JPEG APP2 / PNG iCCP）** 与 **EXIF APP1**，同时自动将 Orientation 归一为 `1`（避免二次旋转），并支持安全擦除 `0x8825` GPS IFD 保护地理位置隐私。

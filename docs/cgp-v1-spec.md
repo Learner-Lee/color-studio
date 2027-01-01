@@ -1,4 +1,4 @@
-# Color Grading Protocol (CGP) v1.0.0 规范文档
+# Color Grading Protocol (CGP) v1.1.0 规范文档
 
 **Color Grading Protocol (CGP)** 是 AI Color Grading Studio 的版本化开放 JSON 调色协议，用于解耦多模态 AI 模型（Gemini / ChatGPT / Claude 等）与本地 GPU 调色引擎。
 
@@ -8,13 +8,13 @@
 
 ## 1. 协议元信息与兼容性规则
 
-- `schema_version`: `"1.0.0"`（语义化版本）
-- `pipeline_version`: `"1.0"`（绑定渲染管线数学版本，确保旧配方可稳定复现）
-- `capability_profile`: `"phase1-photo-v1"`（严格对应引擎当前 100% 实装的参数集）
+- `schema_version`: `"1.1.0"`（语义化版本，完全向后兼容 `"1.0.0"` 文档）
+- `pipeline_version`: `"2.0"`（Phase 2 多 Pass 空间卷积与广色域软打样管线）
+- `capability_profile`: `"phase2-photo-v2"`（严格对应引擎当前 100% 实装的参数集）
 - **稀疏增量原则（Sparse Delta Encoding）**：外部 AI 仅需输出非默认值的字段；任何缺失字段由引擎自动填充默认值，大幅减少 Token 与截断风险。
 - **两阶段安全容错解析（Zero `eval`）**：
   1. 文本提取与修复：自动剥离 Markdown 代码块围栏与前后说明文字、修复尾逗号、`//` 注释、正号前缀（`+0.2`）与智能引号；严禁执行任意代码。
-  2. 归一化与校验：支持常见 LLM 别名映射（如 `exposure -> exposure_ev`、`black_point -> blacks`、`cyan -> aqua`、`luminance -> lightness`、`curves.master -> curves.rgb`、`sharpen -> sharpness`），越界数值自动 Clamp 至合法区间，曲线控制点自动按 `x` 排序并归一化至 `[0, 1]`，Phase 2 未实装参数（如 `clarity` / `dehaze`）安全跳过并向用户透明提示。
+  2. 归一化与校验：支持常见 LLM 别名映射（如 `exposure -> exposure_ev`、`black_point -> blacks`、`cyan -> aqua`、`luminance -> lightness`、`curves.master -> curves.rgb`、`sharpen -> sharpness`、`de_haze -> dehaze`、`noise_reduction / nr -> denoise`），越界数值自动 Clamp 至合法区间，曲线控制点自动按 `x` 排序并归一化至 `[0, 1]`，未知实验字段安全跳过并向用户透明提示。
 
 ---
 
@@ -40,7 +40,11 @@
 | **`color_wheels`** | `shadows` / `midtones` / `highlights` / `global` | `hue: °`, `sat: %`, `lum` | `0..360` / `0..100` / `-100..100` | `0` | 亮度分区色偏与明度平衡 |
 | | `blending` / `balance` | `%` / 无 | `0..100` / `-100..100` | `50` / `0` | 分区过渡平滑度与暗亮支点偏移 |
 | **`details`** | `sharpness` | 无 | `0 .. 100` | `0` | 尺度自适应亮度反锐化掩模（Luminance USM） |
-| | `vignette` | 无 | `-100 .. +100` | `0` | 归一化画幅椭圆暗角（负暗 / 正亮） |
+| | `clarity` | 无 | `-100 .. +100` | `0` | 多 Pass 中频局部对比度增强（双尺度高斯频段分离 + 中灰加权） |
+| | `texture` | 无 | `-100 .. +100` | `0` | 多 Pass 高频细节质感增强/柔化（独立于轮廓光晕） |
+| | `dehaze` | 无 | `-100 .. +100` | `0` | 5×5 局部暗通道先验去雾（正值去除大气灰雾，负值营造柔焦雾感） |
+| | `denoise` | 无 | `0 .. 100` | `0` | 5×5 空间-色域联合保边双边滤波降噪（Bilateral Denoise） |
+| | `vignette` | `-100 .. +100` | `-100 .. +100` | `0` | 归一化画幅椭圆暗角（负暗 / 正亮） |
 | | `grain` / `grain_size` | 无 | `0 .. 100` | `0` / `35` | 分辨率无关双八度中灰加权胶片颗粒 |
 | **`lut`** | `id`, `name`, `strength`, `input_space` | `%` | `strength: 0..100` | `null` | 3D `.cube` LUT（6-Simplex 四面体插值，sRGB/Rec.709 域） |
 
@@ -53,13 +57,13 @@
 ```json
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Color Grading Protocol (CGP) v1.0.0",
+  "title": "Color Grading Protocol (CGP) v1.1.0",
   "type": "object",
   "required": ["schema_version", "recommendations"],
   "properties": {
-    "schema_version": { "type": "string", "const": "1.0.0" },
-    "pipeline_version": { "type": "string", "default": "1.0" },
-    "capability_profile": { "type": "string", "default": "phase1-photo-v1" },
+    "schema_version": { "type": "string", "const": "1.1.0" },
+    "pipeline_version": { "type": "string", "default": "2.0" },
+    "capability_profile": { "type": "string", "default": "phase2-photo-v2" },
     "analysis": {
       "type": "object",
       "properties": {
