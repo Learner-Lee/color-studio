@@ -91,6 +91,10 @@ export const adjustmentsSchema = z.object({
   }),
   details: z.object({
     sharpness: z.number().min(0).max(100),
+    clarity: z.number().min(-100).max(100),
+    texture: z.number().min(-100).max(100),
+    dehaze: z.number().min(-100).max(100),
+    denoise: z.number().min(0).max(100),
     vignette: z.number().min(-100).max(100),
     grain: z.number().min(0).max(100),
     grain_size: z.number().min(0).max(100),
@@ -658,15 +662,53 @@ export function normalizeAdjustments(
         warnings,
       );
     }
-    // Phase 2 spatial fields: gently notify rather than crash
-    for (const p2Key of ['clarity', 'texture', 'dehaze', 'denoise'] as const) {
-      if (d[p2Key] !== undefined && asFiniteNumber(d[p2Key]) !== 0) {
-        warnings.push({
-          path: `${prefix}.details.${p2Key}`,
-          code: 'ignored',
-          message: `details.${p2Key} 属于 Phase 2 空间卷积参数，当前 Phase 1 引擎已安全跳过。`,
-        });
-      }
+    if (d.clarity !== undefined) {
+      out.details.clarity = clampField(
+        d.clarity,
+        PARAM_SPECS.details.clarity,
+        `${prefix}.details.clarity`,
+        warnings,
+      );
+    }
+    if (d.texture !== undefined) {
+      out.details.texture = clampField(
+        d.texture,
+        PARAM_SPECS.details.texture,
+        `${prefix}.details.texture`,
+        warnings,
+      );
+    }
+    const rawDehaze = d.dehaze ?? d.de_haze;
+    if (d.dehaze === undefined && d.de_haze !== undefined) {
+      warnings.push({
+        path: `${prefix}.details.de_haze`,
+        code: 'alias',
+        message: '已将 details.de_haze 映射为 details.dehaze。',
+      });
+    }
+    if (rawDehaze !== undefined) {
+      out.details.dehaze = clampField(
+        rawDehaze,
+        PARAM_SPECS.details.dehaze,
+        `${prefix}.details.dehaze`,
+        warnings,
+      );
+    }
+    const rawDenoise = d.denoise ?? d.noise_reduction ?? d.nr;
+    if (d.denoise === undefined && (d.noise_reduction !== undefined || d.nr !== undefined)) {
+      warnings.push({
+        path: `${prefix}.details.denoise`,
+        code: 'alias',
+        message: '已将降噪别名映射为 details.denoise。',
+      });
+    }
+    if (rawDenoise !== undefined) {
+      out.details.denoise = clampField(
+        rawDenoise,
+        PARAM_SPECS.details.denoise,
+        `${prefix}.details.denoise`,
+        warnings,
+      );
     }
   }
 

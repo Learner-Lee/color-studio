@@ -86,8 +86,12 @@ const CGP_ENGINE_SPEC_BLOCK = `
 5. color_wheels（Shadows / Midtones / Highlights / Global 色彩平衡）：
    - shadows / midtones / highlights / global: { hue: 0..360, saturation: 0..100, luminance: -100..100 }
    - blending: 0..100（默认 50），balance: -100..100（默认 0）
-6. details（质感与细节）：
-   - sharpness: 0 .. 100（轻量化锐化）
+6. details（细节、空间卷积滤镜与胶片质感）：
+   - sharpness: 0 .. 100（亮度反锐化 USM）
+   - clarity: -100 .. +100（多 Pass 中频局部对比度，增强通透与立体感；负值柔化氛围）
+   - texture: -100 .. +100（高频微纹理增强/柔化，人像磨皮可轻微负值，风光质感可正值）
+   - dehaze: -100 .. +100（暗通道大气去雾：正值穿透雾霾提纯色彩，负值营造柔雾空气感）
+   - denoise: 0 .. 100（保边双边滤波降噪，夜景高 ISO 可用 15..45）
    - vignette: -100 .. +100（负值暗角，正值亮角）
    - grain: 0 .. 100（胶片颗粒强度），grain_size: 0 .. 100（颗粒粗细，默认 35）
 7. lut（可选，仅在明确需要内置 3D LUT 叠加时填写，否则省略）：
@@ -390,6 +394,10 @@ export function generateCgpJsonSchema(): Record<string, unknown> {
                   type: 'object',
                   properties: {
                     sharpness: num(0, 100, 0),
+                    clarity: num(-100, 100, 0),
+                    texture: num(-100, 100, 0),
+                    dehaze: num(-100, 100, 0),
+                    denoise: num(0, 100, 0),
                     vignette: num(-100, 100, 0),
                     grain: num(0, 100, 0),
                     grain_size: num(0, 100, 35),

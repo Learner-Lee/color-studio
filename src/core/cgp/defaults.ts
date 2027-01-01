@@ -47,6 +47,10 @@ export const PARAM_SPECS = {
   },
   details: {
     sharpness: { min: 0, max: 100, default: 0, step: 1, unit: '' },
+    clarity: { min: -100, max: 100, default: 0, step: 1, unit: '' },
+    texture: { min: -100, max: 100, default: 0, step: 1, unit: '' },
+    dehaze: { min: -100, max: 100, default: 0, step: 1, unit: '' },
+    denoise: { min: 0, max: 100, default: 0, step: 1, unit: '' },
     vignette: { min: -100, max: 100, default: 0, step: 1, unit: '' },
     grain: { min: 0, max: 100, default: 0, step: 1, unit: '' },
     grain_size: { min: 0, max: 100, default: 35, step: 1, unit: '' },
@@ -132,6 +136,10 @@ export function createDefaultColorWheels(): ColorWheelsAdjustments {
 export function createDefaultDetails(): DetailsAdjustments {
   return {
     sharpness: 0,
+    clarity: 0,
+    texture: 0,
+    dehaze: 0,
+    denoise: 0,
     vignette: 0,
     grain: 0,
     grain_size: 35,
@@ -288,6 +296,10 @@ export function isIdentityAdjustments(adj: GradingAdjustments): boolean {
   }
   if (
     Math.abs(adj.details.sharpness) > 1e-5 ||
+    Math.abs(adj.details.clarity) > 1e-5 ||
+    Math.abs(adj.details.texture) > 1e-5 ||
+    Math.abs(adj.details.dehaze) > 1e-5 ||
+    Math.abs(adj.details.denoise) > 1e-5 ||
     Math.abs(adj.details.vignette) > 1e-5 ||
     Math.abs(adj.details.grain) > 1e-5
   ) {
@@ -379,6 +391,10 @@ export function toSparseAdjustments(adj: GradingAdjustments): PartialGradingAdju
 
   const details: Partial<DetailsAdjustments> = {};
   if (Math.abs(adj.details.sharpness) > 1e-4) details.sharpness = roundNum(adj.details.sharpness, 1);
+  if (Math.abs(adj.details.clarity) > 1e-4) details.clarity = roundNum(adj.details.clarity, 1);
+  if (Math.abs(adj.details.texture) > 1e-4) details.texture = roundNum(adj.details.texture, 1);
+  if (Math.abs(adj.details.dehaze) > 1e-4) details.dehaze = roundNum(adj.details.dehaze, 1);
+  if (Math.abs(adj.details.denoise) > 1e-4) details.denoise = roundNum(adj.details.denoise, 1);
   if (Math.abs(adj.details.vignette) > 1e-4) details.vignette = roundNum(adj.details.vignette, 1);
   if (Math.abs(adj.details.grain) > 1e-4) {
     details.grain = roundNum(adj.details.grain, 1);

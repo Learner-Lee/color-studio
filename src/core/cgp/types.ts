@@ -1,6 +1,6 @@
-export const CGP_SCHEMA_VERSION = '1.0.0' as const;
-export const CGP_PIPELINE_VERSION = '1.0' as const;
-export const CGP_CAPABILITY_PROFILE = 'phase1-photo-v1' as const;
+export const CGP_SCHEMA_VERSION = '1.1.0' as const;
+export const CGP_PIPELINE_VERSION = '2.0' as const;
+export const CGP_CAPABILITY_PROFILE = 'phase2-photo-v2' as const;
 
 export type HslColorKey =
   | 'red'
@@ -83,6 +83,10 @@ export interface ColorWheelsAdjustments {
 
 export interface DetailsAdjustments {
   sharpness: number; // 0 .. 100
+  clarity: number; // -100 .. +100 (multi-pass mid-frequency local contrast)
+  texture: number; // -100 .. +100 (multi-pass high-frequency surface detail)
+  dehaze: number; // -100 .. +100 (dark-channel atmospheric haze removal/addition)
+  denoise: number; // 0 .. 100 (edge-preserving bilateral denoise)
   vignette: number; // -100 .. +100 (negative = dark vignette, positive = bright edge)
   grain: number; // 0 .. 100
   grain_size: number; // 0 .. 100
