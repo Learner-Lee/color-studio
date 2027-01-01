@@ -530,4 +530,452 @@ test.describe('AI Color Grading Studio — Real WebGL2 GPU & E2E Verification', 
     expect(externalRequests).toEqual([]);
     expect(uploadMethods).toEqual([]);
   });
+
+  test('Phase 2 core engine: multi-pass spatial filters, 16-bit PNG export, WebGPU parity/fallback, and genuine LibRaw WASM DNG decode', async ({
+    page,
+  }, testInfo) => {
+    test.skip(testInfo.project.name !== 'desktop-chrome', 'Phase 2 GPU/WASM core suite runs on desktop-chrome');
+
+    await page.goto('/');
+    await page.waitForSelector('[data-testid="studio-app"]');
+
+    const p2 = await page.evaluate(async () => {
+      const api = window.__COLOR_STUDIO_ENGINE__!;
+
+      // ================================================================
+      // 1) Multi-pass Spatial Filters physical verification
+      // ================================================================
+      const w = 160;
+      const h = 160;
+      const src = document.createElement('canvas');
+      src.width = w;
+      src.height = h;
+      const ctx = src.getContext('2d')!;
+      const img = ctx.createImageData(w, h);
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const i = (y * w + x) * 4;
+          let r = 128,
+            g = 128,
+            b = 128;
+          if (y < 80 && x < 80) {
+            // Top-left: noisy mid-gray patch (deterministic checkerboard +/-26 noise)
+            const noise = ((x + y) % 2 === 0 ? 26 : -26);
+            r = g = b = 128 + noise;
+          } else if (y < 80 && x >= 80) {
+            // Top-right: crisp high-contrast black/white step edge at x = 120
+            r = g = b = x < 120 ? 20 : 235;
+          } else if (y >= 80 && x < 80) {
+            // Bottom-left: hazy low-contrast gradient [120..165] with soft bright disc
+            const dist = Math.hypot(x - 40, y - 120);
+            r = Math.round(135 + (dist < 22 ? 24 : 0));
+            g = Math.round(140 + (dist < 22 ? 22 : 0));
+            b = Math.round(150 + (dist < 22 ? 18 : 0));
+          } else {
+            // Bottom-right: mid-frequency stripes (period 12px) for Clarity & Texture
+            const wave = Math.sin(((x - 80) / 12) * Math.PI * 2);
+            r = g = b = Math.round(128 + wave * 36);
+          }
+          img.data[i] = r;
+          img.data[i + 1] = g;
+          img.data[i + 2] = b;
+          img.data[i + 3] = 255;
+        }
+      }
+      ctx.putImageData(img, 0, 0);
+
+      const glCanvas = document.createElement('canvas');
+      glCanvas.width = w;
+      glCanvas.height = h;
+      const glBackend = new api.WebGL2Backend(glCanvas);
+      glBackend.setSourceImage(src, w, h, 'srgb');
+
+      const tile = {
+        u0: 0,
+        v0: 0,
+        uSize: 1,
+        vSize: 1,
+        pixelWidth: w,
+        pixelHeight: h,
+        fullOutputWidth: w,
+        fullOutputHeight: h,
+      };
+      const defTr = api.createDefaultTransform();
+
+      const patchStdDev = (buf: Uint8ClampedArray, x0: number, y0: number, x1: number, y1: number) => {
+        let sum = 0;
+        let sumSq = 0;
+        let n = 0;
+        for (let y = y0; y < y1; y++) {
+          for (let x = x0; x < x1; x++) {
+            const v = buf[(y * w + x) * 4];
+            sum += v;
+            sumSq += v * v;
+            n++;
+          }
+        }
+        const mean = sum / n;
+        return Math.sqrt(Math.max(0, sumSq / n - mean * mean));
+      };
+
+      const baseBuf = glBackend.renderToPixels(api.createDefaultAdjustments(), defTr, tile);
+      const baseNoiseStd = patchStdDev(baseBuf, 10, 10, 70, 70);
+      const baseHazeStd = patchStdDev(baseBuf, 10, 90, 70, 150);
+      const baseStripeStd = patchStdDev(baseBuf, 90, 90, 150, 150);
+
+      // Bilateral Denoise reduces noise variance while preserving sharp step edge
+      const dnAdj = api.createDefaultAdjustments();
+      dnAdj.details.denoise = 85;
+      const dnBuf = glBackend.renderToPixels(dnAdj, defTr, tile);
+      const denoisedNoiseStd = patchStdDev(dnBuf, 10, 10, 70, 70);
+      const stepLeft = dnBuf[(40 * w + 115) * 4];
+      const stepRight = dnBuf[(40 * w + 125) * 4];
+
+      // Dehaze removes atmospheric veil (lowers milky floor) and increases local contrast on hazy patch
+      const dhAdj = api.createDefaultAdjustments();
+      dhAdj.details.dehaze = 75;
+      const dhBuf = glBackend.renderToPixels(dhAdj, defTr, tile);
+      const dehazedHazeStd = patchStdDev(dhBuf, 10, 90, 70, 150);
+      const baseHazeFloor = baseBuf[(95 * w + 15) * 4];
+      const dehazedHazeFloor = dhBuf[(95 * w + 15) * 4];
+
+      // Clarity & Texture boost stripe micro/mid contrast
+      const clAdj = api.createDefaultAdjustments();
+      clAdj.details.clarity = 70;
+      const clarityStripeStd = patchStdDev(glBackend.renderToPixels(clAdj, defTr, tile), 90, 90, 150, 150);
+
+      const txAdj = api.createDefaultAdjustments();
+      txAdj.details.texture = 70;
+      const textureStripeStd = patchStdDev(glBackend.renderToPixels(txAdj, defTr, tile), 90, 90, 150, 150);
+
+      // ================================================================
+      // 2) True 16-bit PNG export + Adobe RGB output verification
+      // ================================================================
+      const exp16 = await api.exportGradedImageTiled(src, clAdj, defTr, null, null, {
+        format: 'image/png',
+        bitDepth: 16,
+        outputColorSpace: 'adobe-rgb',
+        quality: 1,
+        maxEdge: null,
+        preserveExif: false,
+        stripGps: true,
+        preserveIcc: false,
+      });
+      const png16Bytes = new Uint8Array(await exp16.blob.arrayBuffer());
+      const png16BitDepth = png16Bytes[24];
+      const png16ColorType = png16Bytes[25];
+      const png16Bmp = await createImageBitmap(exp16.blob);
+      const png16DecodedDims = [png16Bmp.width, png16Bmp.height];
+      png16Bmp.close();
+
+      // ================================================================
+      // 3) WebGPU progressive backend parity or safe WebGL2 fallback
+      // ================================================================
+      const probeCanvas = document.createElement('canvas');
+      probeCanvas.width = w;
+      probeCanvas.height = h;
+      const { backend: chosenBackend, fallbackReason } = await api.createRenderBackend(probeCanvas, 'webgpu');
+      const chosenKind = chosenBackend.capabilities.backend;
+
+      let webgpuIdentityMaxDiff: number | null = null;
+      let webgpuParityMeanDiff: number | null = null;
+
+      if (chosenKind === 'webgpu') {
+        chosenBackend.setSourceImage(src, w, h, 'srgb');
+        const gpuIdPx = await Promise.resolve(
+          chosenBackend.renderToPixels(api.createDefaultAdjustments(), defTr, tile),
+        );
+        let maxD = 0;
+        for (let i = 0; i < img.data.length; i++) {
+          const d = Math.abs(gpuIdPx[i] - img.data[i]);
+          if (d > maxD) maxD = d;
+        }
+        webgpuIdentityMaxDiff = maxD;
+
+        const complexAdj = api.createDefaultAdjustments();
+        complexAdj.light.exposure_ev = 0.25;
+        complexAdj.light.contrast = 18;
+        complexAdj.color.temperature = 14;
+        complexAdj.details.clarity = 35;
+        complexAdj.details.dehaze = 25;
+        complexAdj.details.denoise = 30;
+        complexAdj.details.vignette = -25;
+
+        const glComplex = glBackend.renderToPixels(complexAdj, defTr, tile);
+        const gpuComplex = await Promise.resolve(chosenBackend.renderToPixels(complexAdj, defTr, tile));
+        let diffSum = 0;
+        for (let i = 0; i < glComplex.length; i += 4) {
+          diffSum +=
+            Math.abs(glComplex[i] - gpuComplex[i]) +
+            Math.abs(glComplex[i + 1] - gpuComplex[i + 1]) +
+            Math.abs(glComplex[i + 2] - gpuComplex[i + 2]);
+        }
+        webgpuParityMeanDiff = diffSum / (w * h * 3);
+      }
+
+      chosenBackend.dispose();
+      glBackend.dispose();
+
+      // ================================================================
+      // 4) Genuine LibRaw WASM Web Worker DNG sensor decoding + corrupt RAW rejection
+      // ================================================================
+      // Construct a minimal, 100% genuine uncompressed 64x64 16-bit RGGB Bayer DNG
+      const buildMinimalBayerDng = (): Uint8Array => {
+        const bw = 64;
+        const bh = 64;
+        const pixelByteLen = bw * bh * 2;
+        const numEntries = 17;
+        const ifdOffset = 8;
+        const ifdSize = 2 + numEntries * 12 + 4;
+        const extraStart = ifdOffset + ifdSize;
+
+        const makeStr = 'ColorStudioTest\0';
+        const modelStr = 'VirtualBayer64\0';
+        const makeOffset = extraStart;
+        const modelOffset = makeOffset + makeStr.length;
+        const matrixOffset = ((modelOffset + modelStr.length + 3) & ~3);
+        const pixelOffset = matrixOffset + 9 * 8; // 9 SRATIONALs
+        const totalBytes = pixelOffset + pixelByteLen;
+
+        const buf = new Uint8Array(totalBytes);
+        const dv = new DataView(buf.buffer);
+
+        // TIFF Little-Endian Header ("II", 42, IFD0 offset)
+        buf[0] = 0x49;
+        buf[1] = 0x49;
+        dv.setUint16(2, 42, true);
+        dv.setUint32(4, ifdOffset, true);
+
+        dv.setUint16(ifdOffset, numEntries, true);
+        let p = ifdOffset + 2;
+        const writeEntry = (tag: number, type: number, count: number, valueOrOffset: number) => {
+          dv.setUint16(p, tag, true);
+          dv.setUint16(p + 2, type, true);
+          dv.setUint32(p + 4, count, true);
+          dv.setUint32(p + 8, valueOrOffset, true);
+          p += 12;
+        };
+
+        // Tags MUST be in ascending numeric order per TIFF/DNG spec!
+        writeEntry(0x00fe, 4, 1, 0); // NewSubfileType = 0 (Full resolution RAW)
+        writeEntry(0x0100, 4, 1, bw); // ImageWidth
+        writeEntry(0x0101, 4, 1, bh); // ImageLength
+        writeEntry(0x0102, 3, 1, 16); // BitsPerSample = 16
+        writeEntry(0x0103, 3, 1, 1); // Compression = 1 (Uncompressed)
+        writeEntry(0x0106, 3, 1, 32803); // PhotometricInterpretation = CFA (32803)
+        writeEntry(0x010f, 2, makeStr.length, makeOffset); // Make
+        writeEntry(0x0110, 2, modelStr.length, modelOffset); // Model
+        writeEntry(0x0111, 4, 1, pixelOffset); // StripOffsets
+        writeEntry(0x0112, 3, 1, 1); // Orientation = 1
+        writeEntry(0x0115, 3, 1, 1); // SamplesPerPixel = 1
+        writeEntry(0x0116, 4, 1, bh); // RowsPerStrip
+        writeEntry(0x0117, 4, 1, pixelByteLen); // StripByteCounts
+        writeEntry(0x828d, 3, 2, 2 | (2 << 16)); // CFARepeatPatternDim = [2, 2]
+        writeEntry(0x828e, 1, 4, 0 | (1 << 8) | (1 << 16) | (2 << 24)); // CFAPattern = RGGB
+        writeEntry(0xc612, 1, 4, 1 | (4 << 8) | (0 << 16) | (0 << 24)); // DNGVersion = 1.4.0.0
+        writeEntry(0xc621, 10, 9, matrixOffset); // ColorMatrix1 (3x3 identity SRATIONAL)
+        dv.setUint32(p, 0, true); // Next IFD = 0
+
+        // Strings
+        for (let i = 0; i < makeStr.length; i++) buf[makeOffset + i] = makeStr.charCodeAt(i);
+        for (let i = 0; i < modelStr.length; i++) buf[modelOffset + i] = modelStr.charCodeAt(i);
+
+        // ColorMatrix1 = 3x3 identity (10000 / 10000)
+        const mat = [10000, 0, 0, 0, 10000, 0, 0, 0, 10000];
+        for (let i = 0; i < 9; i++) {
+          dv.setInt32(matrixOffset + i * 8, mat[i], true);
+          dv.setInt32(matrixOffset + i * 8 + 4, 10000, true);
+        }
+
+        // Fill RGGB Bayer sensor: Left half bright Red, Right half bright Blue
+        for (let y = 0; y < bh; y++) {
+          for (let x = 0; x < bw; x++) {
+            const isLeft = x < bw / 2;
+            const cfaPhase = ((y & 1) << 1) | (x & 1); // 0=R, 1=G, 2=G, 3=B
+            let val = 4000;
+            if (isLeft) {
+              val = cfaPhase === 0 ? 48000 : cfaPhase === 3 ? 4000 : 12000;
+            } else {
+              val = cfaPhase === 3 ? 48000 : cfaPhase === 0 ? 4000 : 12000;
+            }
+            dv.setUint16(pixelOffset + (y * bw + x) * 2, val, true);
+          }
+        }
+        return buf;
+      };
+
+      const dngBlob = new Blob([buildMinimalBayerDng().buffer as ArrayBuffer], {
+        type: 'image/x-adobe-dng',
+      });
+      const rawOut = await api.decodeCameraRaw(dngBlob);
+      const rawCtx = rawOut.canvas.getContext('2d')!;
+      const leftPx = rawCtx.getImageData(16, 32, 1, 1).data;
+      const rightPx = rawCtx.getImageData(48, 32, 1, 1).data;
+
+      // Corrupt RAW must reject honestly (NEVER fall back to fake preview)
+      let corruptError = '';
+      try {
+        await api.decodeCameraRaw(new Blob([new Uint8Array([0x00, 0x01, 0x02, 0x03, 0xff, 0xd8])]));
+      } catch (err) {
+        corruptError = err instanceof Error ? err.message : String(err);
+      }
+
+      return {
+        baseNoiseStd,
+        denoisedNoiseStd,
+        stepContrast: stepRight - stepLeft,
+        baseHazeStd,
+        dehazedHazeStd,
+        baseHazeFloor,
+        dehazedHazeFloor,
+        baseStripeStd,
+        clarityStripeStd,
+        textureStripeStd,
+        png16BitDepth,
+        png16ColorType,
+        png16DecodedDims,
+        exp16BitDepth: exp16.bitDepth,
+        exp16ColorSpace: exp16.outputColorSpace,
+        chosenKind,
+        fallbackReason: fallbackReason ?? null,
+        webgpuIdentityMaxDiff,
+        webgpuParityMeanDiff,
+        rawWidth: rawOut.width,
+        rawHeight: rawOut.height,
+        rawMake: rawOut.meta.make ?? '',
+        rawLeftRgb: [leftPx[0], leftPx[1], leftPx[2]],
+        rawRightRgb: [rightPx[0], rightPx[1], rightPx[2]],
+        corruptError,
+      };
+    });
+
+    // 1) Spatial filter physical behavior assertions
+    expect(p2.denoisedNoiseStd).toBeLessThan(p2.baseNoiseStd * 0.65);
+    expect(p2.stepContrast).toBeGreaterThan(150);
+    expect(p2.dehazedHazeStd).toBeGreaterThan(p2.baseHazeStd * 1.08);
+    expect(p2.dehazedHazeFloor).toBeLessThan(p2.baseHazeFloor - 15);
+    expect(p2.clarityStripeStd).toBeGreaterThan(p2.baseStripeStd);
+    expect(p2.textureStripeStd).toBeGreaterThan(p2.baseStripeStd);
+
+    // 2) True 16-bit PNG & Adobe RGB output assertions
+    expect(p2.exp16BitDepth).toBe(16);
+    expect(p2.exp16ColorSpace).toBe('adobe-rgb');
+    expect(p2.png16BitDepth).toBe(16);
+    expect(p2.png16ColorType).toBe(2);
+    expect(p2.png16DecodedDims).toEqual([160, 160]);
+
+    // 3) WebGPU parity or graceful WebGL2 fallback assertion
+    if (p2.chosenKind === 'webgpu') {
+      expect(p2.webgpuIdentityMaxDiff).toBe(0);
+      expect(p2.webgpuParityMeanDiff).toBeLessThan(2.5);
+    } else {
+      expect(p2.chosenKind).toBe('webgl2');
+      expect(p2.fallbackReason).toBeTruthy();
+    }
+
+    // 4) Real LibRaw WASM AHD Bayer demosaic verification
+    expect(p2.rawWidth).toBe(64);
+    expect(p2.rawHeight).toBe(64);
+    expect(p2.rawMake).toContain('ColorStudioTest');
+    // Left half of Bayer sensor had strong R channel -> demosaiced R > B
+    expect(p2.rawLeftRgb[0]).toBeGreaterThan(p2.rawLeftRgb[2] + 35);
+    // Right half of Bayer sensor had strong B channel -> demosaiced B > R
+    expect(p2.rawRightRgb[2]).toBeGreaterThan(p2.rawRightRgb[0] + 35);
+    // Corrupt RAW rejected cleanly with honest LibRaw WASM error
+    expect(p2.corruptError).toContain('LibRaw WASM');
+  });
+
+  test('Phase 2 UI: multi-photo batch sync & ZIP export, soft proofing, spatial details sliders, and zero mobile header overflow', async ({
+    page,
+  }, testInfo) => {
+    const externalRequests: string[] = [];
+    page.on('request', (req) => {
+      const url = req.url();
+      if (!url.startsWith('http://127.0.0.1:4173') && !url.startsWith('data:') && !url.startsWith('blob:')) {
+        externalRequests.push(url);
+      }
+    });
+
+    await page.goto('/');
+    await expect(page.getByTestId('empty-import-state')).toBeVisible();
+
+    // Generate 3 distinct JPEG files in browser memory
+    const jpegs = await page.evaluate(async () => {
+      const colors = ['#2b5da8', '#b85a2b', '#2b7a52'];
+      const out: number[][] = [];
+      for (const fill of colors) {
+        const c = document.createElement('canvas');
+        c.width = 240;
+        c.height = 180;
+        const ctx = c.getContext('2d')!;
+        ctx.fillStyle = fill;
+        ctx.fillRect(0, 0, 240, 180);
+        const blob = await new Promise<Blob>((res) => c.toBlob((b) => res(b!), 'image/jpeg', 0.9));
+        out.push(Array.from(new Uint8Array(await blob.arrayBuffer())));
+      }
+      return out;
+    });
+
+    // Multi-select 3 photos into batch mode
+    await page.getByTestId('file-import-input').setInputFiles([
+      { name: 'batch_01.jpg', mimeType: 'image/jpeg', buffer: Buffer.from(jpegs[0]) },
+      { name: 'batch_02.jpg', mimeType: 'image/jpeg', buffer: Buffer.from(jpegs[1]) },
+      { name: 'batch_03.jpg', mimeType: 'image/jpeg', buffer: Buffer.from(jpegs[2]) },
+    ]);
+
+    await expect(page.getByTestId('grading-canvas')).toBeVisible();
+    await expect(page.getByTestId('batch-filmstrip')).toBeVisible();
+
+    // Verify zero horizontal layout overflow on both desktop & mobile viewports
+    const noOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth + 1,
+    );
+    expect(noOverflow).toBe(true);
+
+    // Verify Phase 2 Details spatial sliders & Color Soft Proofing UI
+    const isMobile = testInfo.project.name === 'mobile-viewport';
+    await page.getByTestId(isMobile ? 'mobile-tab-details' : 'desktop-tab-details').click();
+    await expect(page.getByTestId('slider-clarity')).toBeVisible();
+    await expect(page.getByTestId('slider-texture')).toBeVisible();
+    await expect(page.getByTestId('slider-dehaze')).toBeVisible();
+    await expect(page.getByTestId('slider-denoise')).toBeVisible();
+
+    await page.getByTestId(isMobile ? 'mobile-tab-color' : 'desktop-tab-color').click();
+    await page.getByTestId('soft-proof-srgb').click();
+    await page.getByTestId('btn-gamut-warning').click();
+    await expect(page.getByTestId('badge-soft-proof')).toBeVisible();
+    await page.getByTestId('soft-proof-off').click();
+
+    // Apply a built-in style preset, click it again to verify toggle-back-to-original, then re-apply
+    if (isMobile) {
+      await page.getByTestId('mobile-tab-ai').click();
+    }
+    await page.getByTestId('style-preset-coastal_film').click();
+    await page.getByTestId('style-preset-coastal_film').click(); // toggle off
+    await page.getByTestId('style-preset-coastal_film').click(); // re-apply
+
+    // Sync look across all 3 photos via filmstrip & open Batch Export Modal
+    await page.getByTestId('btn-filmstrip-sync-all').click();
+    await page.getByTestId('btn-filmstrip-export').click();
+    await expect(page.getByTestId('modal-batch')).toBeVisible();
+    await expect(page.getByTestId('batch-queue-list')).toContainText('batch_03.jpg');
+
+    // Run real sequential tiled batch export -> ZIP package
+    await page.getByTestId('btn-start-batch-export').click();
+    await expect(page.getByTestId('batch-zip-result')).toBeVisible({ timeout: 20000 });
+    await expect(page.getByTestId('batch-zip-result')).toContainText('3 张成功');
+    await page.getByTestId('btn-close-batch').click();
+
+    // Verify 16-bit PNG option in Export Modal & Backend selector in Diagnostics Modal
+    await page.getByTestId('btn-open-export').click();
+    await page.getByTestId('export-format-png').click();
+    await expect(page.getByTestId('export-bitdepth-16')).toBeVisible();
+    await page.getByTestId('btn-close-export').click();
+
+    await page.getByTestId('btn-diagnostics').click();
+    await expect(page.getByTestId('backend-pref-auto')).toBeVisible();
+    await expect(page.getByTestId('diag-active-backend')).toBeVisible();
+
+    expect(externalRequests).toEqual([]);
+  });
 });

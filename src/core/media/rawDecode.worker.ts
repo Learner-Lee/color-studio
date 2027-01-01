@@ -81,7 +81,7 @@ self.onmessage = async (event: MessageEvent<RawWorkerRequest>) => {
       const bytes = new Uint8Array(buffer);
       raw.open(bytes, settings);
 
-      const rawMeta = raw.metadata(false) as unknown as Record<string, unknown> | undefined;
+      const rawMeta = raw.metadata(true) as unknown as Record<string, unknown> | undefined;
 
       post({ id, type: 'progress', stage: '正在执行 AHD 去马赛克与色彩矩阵还原...' });
       // Strictly calls imageData() (real dcraw_process sensor demosaic), NEVER thumbnailData()!
@@ -133,6 +133,7 @@ self.onmessage = async (event: MessageEvent<RawWorkerRequest>) => {
 
       const extractStr = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
       const extractNum = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined);
+      const lensObj = rawMeta?.lens as Record<string, unknown> | undefined;
 
       post(
         {
@@ -143,9 +144,9 @@ self.onmessage = async (event: MessageEvent<RawWorkerRequest>) => {
           bits,
           rgba,
           meta: {
-            make: extractStr(rawMeta?.make),
-            model: extractStr(rawMeta?.model),
-            lens: extractStr(rawMeta?.lens),
+            make: extractStr(rawMeta?.camera_make) ?? extractStr(rawMeta?.normalized_make) ?? extractStr(rawMeta?.make),
+            model: extractStr(rawMeta?.camera_model) ?? extractStr(rawMeta?.normalized_model) ?? extractStr(rawMeta?.model),
+            lens: extractStr(lensObj?.Lens) ?? extractStr(rawMeta?.lens),
             iso: extractNum(rawMeta?.iso_speed),
             shutter: extractNum(rawMeta?.shutter),
             aperture: extractNum(rawMeta?.aperture),

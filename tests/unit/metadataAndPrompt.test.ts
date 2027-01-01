@@ -5,6 +5,7 @@ import { injectJpegMetadata, injectPngIccProfile } from '@/core/color/metadataWr
 import { buildAiPrompt, generateCgpJsonSchema } from '@/core/prompt/promptEngine';
 import { computeHistogramFromRgba } from '@/core/engine/HistogramEngine';
 import { createDefaultAdjustments, mergeAdjustments } from '@/core/cgp/defaults';
+import { crc32, createZipBytes } from '@/core/storage/zipWriter';
 
 /** Builds a minimal valid Little-Endian EXIF APP1 payload with Make="Apple", Orientation=6, and GPS IFD */
 function createTestExifApp1WithGps(): Uint8Array {
@@ -141,6 +142,45 @@ describe('Binary Metadata Writer, Format Sniffing, Prompt Engine & Histogram', (
     ).toBe('heic');
     expect(sniffImageFormat(new Uint8Array([0x49, 0x49, 0x2a, 0x00]), 'DSC001.ARW', '')).toBe('raw');
     expect(sniffImageFormat(new Uint8Array([0x49, 0x49, 0x2a, 0x00]), 'IMG_001.DNG', '')).toBe('raw');
+    // Canon CR3 magic ('ftypcrx ') even without extension
+    expect(
+      sniffImageFormat(
+        new Uint8Array([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70, 0x63, 0x72, 0x78, 0x20]),
+        'mystery_file',
+        '',
+      ),
+    ).toBe('raw');
+    // Fujifilm RAF magic ('FUJIFILM')
+    expect(
+      sniffImageFormat(new TextEncoder().encode('FUJIFILMCCD-RAW 0201'), 'mystery_fuji', ''),
+    ).toBe('raw');
+  });
+
+  it('builds a valid PKWARE STORE ZIP archive with CRC32 and deduplicated UTF-8 filenames', () => {
+    const aBytes = new TextEncoder().encode('hello photo A');
+    const bBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
+    const zip = createZipBytes([
+      { name: '海边.jpg', bytes: aBytes },
+      { name: '海边.jpg', bytes: bBytes },
+    ]);
+
+    const dv = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
+    // First Local File Header signature
+    expect(dv.getUint32(0, true)).toBe(0x04034b50);
+    expect(dv.getUint32(14, true)).toBe(crc32(aBytes));
+
+    // EOCD at the tail (22 bytes)
+    const eocdOffset = zip.length - 22;
+    expect(dv.getUint32(eocdOffset, true)).toBe(0x06054b50);
+    expect(dv.getUint16(eocdOffset + 8, true)).toBe(2); // 2 entries
+    expect(dv.getUint16(eocdOffset + 10, true)).toBe(2);
+
+    // Central Directory starts with 0x02014b50 and contains deduplicated second filename '海边_2.jpg'
+    const cdOffset = dv.getUint32(eocdOffset + 16, true);
+    expect(dv.getUint32(cdOffset, true)).toBe(0x02014b50);
+    const decodedText = new TextDecoder().decode(zip.slice(cdOffset, eocdOffset));
+    expect(decodedText).toContain('海边.jpg');
+    expect(decodedText).toContain('海边_2.jpg');
   });
 
   it('builds strictly capability-aligned AI prompts for all 4 modes and generates CGP JSON Schema', () => {

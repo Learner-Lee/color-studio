@@ -155,4 +155,95 @@ describe('IndexedDB Persistence & Zustand Studio Store Integration', () => {
     expect(useStudioStore.getState().activeRecommendationId).toBeNull();
     expect(isIdentityAdjustments(useStudioStore.getState().adjustments)).toBe(true);
   });
+
+  it('manages Phase 2 batch queue sync, soft proofing, gamut warning, and backend preferences', async () => {
+    // Soft proofing & gamut warning toggles
+    useStudioStore.getState().setSoftProof('srgb');
+    expect(useStudioStore.getState().softProof).toBe('srgb');
+    useStudioStore.getState().toggleGamutWarning();
+    expect(useStudioStore.getState().showGamutWarning).toBe(true);
+    // Turning soft proof off auto-disables gamut warning
+    useStudioStore.getState().setSoftProof('off');
+    expect(useStudioStore.getState().showGamutWarning).toBe(false);
+
+    // Input color space override & preferred backend
+    useStudioStore.getState().setInputColorSpaceOverride('adobe-rgb');
+    expect(useStudioStore.getState().inputColorSpaceOverride).toBe('adobe-rgb');
+    useStudioStore.getState().setPreferredBackend('webgpu');
+    expect(useStudioStore.getState().preferredBackend).toBe('webgpu');
+
+    // Batch queue manipulation & selective look sync
+    const f1 = new File([new Uint8Array([1, 2, 3])], 'shot_01.jpg', { type: 'image/jpeg' });
+    const f2 = new File([new Uint8Array([4, 5, 6])], 'shot_02.jpg', { type: 'image/jpeg' });
+    const f3 = new File([new Uint8Array([7, 8, 9])], 'shot_03.dng', { type: 'image/x-adobe-dng' });
+
+    const defAdj = createDefaultAdjustments();
+    const defTr = createDefaultTransform();
+    useStudioStore.setState({
+      batchItems: [
+        {
+          id: 'b1',
+          file: f1,
+          fileName: f1.name,
+          fileSize: f1.size,
+          thumbUrl: null,
+          thumbIsObjectUrl: false,
+          selected: true,
+          adjustments: defAdj,
+          transform: defTr,
+          activeBuiltInPresetId: null,
+          activeRecommendationId: null,
+        },
+        {
+          id: 'b2',
+          file: f2,
+          fileName: f2.name,
+          fileSize: f2.size,
+          thumbUrl: null,
+          thumbIsObjectUrl: false,
+          selected: false,
+          adjustments: defAdj,
+          transform: defTr,
+          activeBuiltInPresetId: null,
+          activeRecommendationId: null,
+        },
+        {
+          id: 'b3',
+          file: f3,
+          fileName: f3.name,
+          fileSize: f3.size,
+          thumbUrl: null,
+          thumbIsObjectUrl: false,
+          selected: true,
+          adjustments: defAdj,
+          transform: defTr,
+          activeBuiltInPresetId: null,
+          activeRecommendationId: null,
+        },
+      ],
+      activeBatchItemId: 'b1',
+    });
+
+    // Apply style preset + spatial clarity + rotation on b1, then sync to selected items (b1 & b3, skipping unselected b2)
+    await useStudioStore.getState().applyBuiltInStylePreset('nordic_minimal');
+    useStudioStore.getState().setDetailsParam('clarity', 32);
+    useStudioStore.getState().rotate90('cw');
+
+    const syncedCount = useStudioStore
+      .getState()
+      .syncCurrentLookToBatch({ includeTransform: true, onlySelected: true });
+    expect(syncedCount).toBe(2);
+
+    const items = useStudioStore.getState().batchItems;
+    expect(items[0].adjustments.details.clarity).toBe(32);
+    expect(items[1].adjustments.details.clarity).toBe(0); // unselected remained untouched
+    expect(items[2].adjustments.details.clarity).toBe(32);
+    expect(items[2].transform.rotate_deg).toBe(90);
+    expect(items[2].syncedLookLabel).toBe('北欧冷淡');
+
+    // Clear batch keeps current adjustments intact
+    useStudioStore.getState().clearBatch();
+    expect(useStudioStore.getState().batchItems).toHaveLength(0);
+    expect(useStudioStore.getState().adjustments.details.clarity).toBe(32);
+  });
 });

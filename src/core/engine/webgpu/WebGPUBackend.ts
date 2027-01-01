@@ -26,7 +26,7 @@ import {
   SPATIAL_COMPOSITE_WGSL,
 } from './wgslShaders';
 
-const MAIN_UNIFORM_FLOATS = 26 * 4; // 26 vec4<f32> = 416 bytes
+const MAIN_UNIFORM_FLOATS = 27 * 4; // 27 vec4<f32> = 432 bytes
 
 function colorSpaceToFloat(cs: WorkingColorSpace): number {
   if (cs === 'display-p3') return 1;
@@ -179,6 +179,10 @@ export class WebGPUBackend implements RenderBackend {
     // 2x2x2 Fallback Identity 3D LUT
     this.lutTex = this.createIdentity3DLut();
 
+    device.addEventListener('uncapturederror', (ev) => {
+      console.error('[WebGPU validation error]', ev.error?.message ?? ev);
+    });
+
     void device.lost.then(() => {
       if (!this.disposed) {
         this.lostHandlers.forEach((fn) => fn());
@@ -195,6 +199,10 @@ export class WebGPUBackend implements RenderBackend {
     try {
       const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
       if (!adapter) return null;
+      // Reject software fallback adapters (e.g. headless SwiftShader WebGPU) where canvas swapchains can be slow or invalid
+      if ((adapter as unknown as { isFallbackAdapter?: boolean }).isFallbackAdapter) {
+        return null;
+      }
       const device = await adapter.requestDevice();
       const context = canvas.getContext('webgpu');
       if (!context) {
@@ -205,15 +213,38 @@ export class WebGPUBackend implements RenderBackend {
       const format = navigator.gpu.getPreferredCanvasFormat();
       let displayP3 = false;
       try {
+        device.pushErrorScope('validation');
         context.configure({
           device,
           format,
           alphaMode: 'premultiplied',
           colorSpace: 'display-p3',
         });
-        displayP3 = true;
+        const err = await device.popErrorScope();
+        if (!err) {
+          displayP3 = true;
+        } else {
+          context.configure({ device, format, alphaMode: 'premultiplied' });
+        }
       } catch {
         context.configure({ device, format, alphaMode: 'premultiplied' });
+      }
+
+      // Verify the canvas swapchain can actually supply a valid render texture before committing to WebGPU
+      if (canvas.width > 0 && canvas.height > 0) {
+        device.pushErrorScope('validation');
+        try {
+          context.getCurrentTexture().createView();
+        } catch {
+          await device.popErrorScope();
+          device.destroy();
+          return null;
+        }
+        const swapErr = await device.popErrorScope();
+        if (swapErr) {
+          device.destroy();
+          return null;
+        }
       }
 
       return new WebGPUBackend(canvas, adapter, device, context, format, displayP3);

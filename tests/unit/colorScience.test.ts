@@ -2,17 +2,23 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
+  adobeRgbToLinear,
   computeStraightenScale,
   computeTransformedDimensions,
   computeWhiteBalanceFromSample,
   fitCropToAspectRatio,
+  isOutOfUnitGamut,
+  linearAdobeRgbToSrgb,
   linearDisplayP3ToSrgb,
+  linearSrgbToAdobeRgb,
   linearSrgbToDisplayP3,
   linearSrgbToOklab,
+  linearToAdobeRgb,
   linearToSrgb,
   oklabToLinearSrgb,
   srgbToLinear,
 } from '@/core/color/colorMath';
+import { encodePng16Bit } from '@/core/color/png16Encoder';
 import { buildCurveLutRGBA32F, evaluateMonotoneCurve } from '@/core/color/spline';
 import { parseCubeLut, sampleLut3DTetrahedral } from '@/core/color/cubeLut';
 import { createDefaultCurves, createDefaultTransform } from '@/core/cgp/defaults';
@@ -54,6 +60,82 @@ describe('Color Science Math & Transform Geometry', () => {
     expect(sr).toBeCloseTo(0.7, 5);
     expect(sg).toBeCloseTo(0.35, 5);
     expect(sb).toBeCloseTo(0.2, 5);
+  });
+
+  it('Adobe RGB (1998) gamma 563/256 EOTF/OETF, D65 matrix transforms, and out-of-gamut detection are accurate', () => {
+    for (let i = 0; i <= 100; i++) {
+      const v = i / 100;
+      const lin = adobeRgbToLinear(v);
+      const back = linearToAdobeRgb(lin);
+      expect(back).toBeCloseTo(v, 6);
+    }
+    expect(adobeRgbToLinear(0)).toBe(0);
+    expect(adobeRgbToLinear(1)).toBeCloseTo(1, 6);
+
+    const [ar, ag, ab] = linearSrgbToAdobeRgb(0.65, 0.42, 0.18);
+    const [sr, sg, sb] = linearAdobeRgbToSrgb(ar, ag, ab);
+    expect(sr).toBeCloseTo(0.65, 5);
+    expect(sg).toBeCloseTo(0.42, 5);
+    expect(sb).toBeCloseTo(0.18, 5);
+
+    // Pure Adobe RGB green (0, 1, 0) exceeds sRGB gamut (negative R in linear sRGB)
+    const [gSrgbR, gSrgbG, gSrgbB] = linearAdobeRgbToSrgb(0, 1, 0);
+    expect(isOutOfUnitGamut(gSrgbR, gSrgbG, gSrgbB)).toBe(true);
+    expect(isOutOfUnitGamut(0.5, 0.5, 0.5)).toBe(false);
+  });
+
+  it('encodes valid lossless 16-bit-per-channel RGB PNG with IHDR bitDepth=16, IDAT, optional iCCP, and IEND', async () => {
+    // 2x2 RGBA32F pixels: red, green, blue, mid-gray
+    const rgbaFloat = new Float32Array([
+      1.0, 0.0, 0.0, 1.0,
+      0.0, 1.0, 0.0, 1.0,
+      0.0, 0.0, 1.0, 1.0,
+      0.5, 0.5, 0.5, 1.0,
+    ]);
+    const fakeIcc = new Uint8Array([0x00, 0x01, 0x02, 0x03, 0x04, 0x05]);
+    const pngBytes = await encodePng16Bit(rgbaFloat, 2, 2, {
+      iccProfile: fakeIcc,
+      iccProfileName: 'Adobe RGB (1998)',
+    });
+
+    // PNG magic signature
+    expect(Array.from(pngBytes.slice(0, 8))).toEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+    // Walk chunks to verify IHDR (bitDepth=16, colorType=2), iCCP, IDAT, IEND
+    const view = new DataView(pngBytes.buffer, pngBytes.byteOffset, pngBytes.byteLength);
+    let pos = 8;
+    const chunkTypes: string[] = [];
+    let ihdrWidth = 0;
+    let ihdrHeight = 0;
+    let ihdrBitDepth = 0;
+    let ihdrColorType = 0;
+
+    while (pos < pngBytes.length) {
+      const len = view.getUint32(pos, false);
+      const type = String.fromCharCode(
+        pngBytes[pos + 4],
+        pngBytes[pos + 5],
+        pngBytes[pos + 6],
+        pngBytes[pos + 7],
+      );
+      chunkTypes.push(type);
+      if (type === 'IHDR') {
+        ihdrWidth = view.getUint32(pos + 8, false);
+        ihdrHeight = view.getUint32(pos + 12, false);
+        ihdrBitDepth = pngBytes[pos + 16];
+        ihdrColorType = pngBytes[pos + 17];
+      }
+      pos += 12 + len;
+    }
+
+    expect(ihdrWidth).toBe(2);
+    expect(ihdrHeight).toBe(2);
+    expect(ihdrBitDepth).toBe(16);
+    expect(ihdrColorType).toBe(2); // Truecolor RGB
+    expect(chunkTypes[0]).toBe('IHDR');
+    expect(chunkTypes).toContain('iCCP');
+    expect(chunkTypes).toContain('IDAT');
+    expect(chunkTypes[chunkTypes.length - 1]).toBe('IEND');
   });
 
   it('computes neutral white balance correction from sampled pixels', () => {
