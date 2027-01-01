@@ -22,10 +22,47 @@ import {
   createDefaultAdjustments,
   createDefaultCurve,
   createDefaultTransform,
+  toSparseAdjustments,
 } from '../core/cgp/defaults';
 import { parseCgpText } from '../core/cgp/parser';
 import { BUILT_IN_STYLE_PRESETS } from '../core/cgp/presets';
 import { decodeRecipeFromHash } from '../core/cgp/shareCodec';
+import { buildAiPrompt } from '../core/prompt/promptEngine';
+import {
+  AiChatTurn,
+  AiConversationMessage,
+  AiImageAttachment,
+  AiProviderConfig,
+  AiProviderId,
+  AiRequestPreview,
+  AiWorkflowRequestMode,
+  QualityAuditReport,
+} from '../core/ai/types';
+import {
+  AI_PROVIDER_CATALOG,
+  buildProviderEndpointUrl,
+  callByokProvider,
+  createDefaultAiProviderConfig,
+} from '../core/ai/providers';
+import {
+  clearEncryptedVault,
+  decryptSecretPayload,
+  encryptSecretPayload,
+  getEncryptedVaultSummary,
+  loadEncryptedVault,
+  saveEncryptedVault,
+} from '../core/ai/keyVault';
+import {
+  prepareBeforeAfterAiAttachment,
+  prepareReferenceAiAttachment,
+  prepareSourceAiAttachment,
+} from '../core/ai/payloadBuilder';
+import {
+  auditGradingQuality,
+  autoFixGradingQuality,
+  buildQualityCorrectionPrompt,
+  computeQuickHistogramForAdjustments,
+} from '../core/ai/qualityInspector';
 import { ParsedCubeLut } from '../core/color/cubeLut';
 import { computeTransformedDimensions, fitCropToAspectRatio } from '../core/color/colorMath';
 import {
@@ -74,6 +111,15 @@ export type EditorTab =
   | 'crop';
 
 export type StudioModal = 'none' | 'ai' | 'export' | 'projects' | 'diagnostics' | 'batch';
+export type AiModalTab = 'prompt' | 'import' | 'byok' | 'export_json';
+
+export interface ByokPrepareOptions {
+  mode: AiWorkflowRequestMode;
+  styleRequest?: string;
+  refineRequest?: string;
+  includeBeforeAfter?: boolean;
+  crossShotConsistency?: boolean;
+}
 
 export interface BatchPhotoItem {
   id: string;
@@ -106,6 +152,7 @@ export interface ToastMessage {
 
 const MAX_HISTORY = 60;
 let draftTimer: ReturnType<typeof setTimeout> | null = null;
+let activeByokAbortController: AbortController | null = null;
 
 function makeHistoryEntry(
   label: string,
@@ -161,7 +208,26 @@ export interface StudioState {
   // Tools & Viewport
   activeTab: EditorTab;
   activeModal: StudioModal;
+  aiModalInitialTab: AiModalTab;
   showHistogram: boolean;
+
+  // Phase 4: Optional BYOK AI Automation, Encrypted Vault, Chat & Quality Audit
+  aiProviderConfig: AiProviderConfig;
+  aiProviderSecretsMap: {
+    keys: Partial<Record<AiProviderId, string>>;
+    baseUrls: Partial<Record<AiProviderId, string>>;
+    models: Partial<Record<AiProviderId, string>>;
+  };
+  hasEncryptedAiVault: boolean;
+  aiVaultLocked: boolean;
+  aiAutoAuditEnabled: boolean;
+  aiAutoFixOnSevere: boolean;
+  aiRequestPending: boolean;
+  aiRequestStage: string | null;
+  aiPendingPreview: AiRequestPreview | null;
+  aiChatHistory: AiChatTurn[];
+  aiReferenceAttachment: AiImageAttachment | null;
+  activeQualityAudit: QualityAuditReport | null;
   showClipping: boolean;
   histogram: HistogramData | null;
   eyedropperActive: boolean;
@@ -249,6 +315,26 @@ export interface StudioState {
   // Viewport & UI Controls
   setActiveTab: (tab: EditorTab) => void;
   setActiveModal: (modal: StudioModal) => void;
+  openAiModal: (tab?: AiModalTab) => void;
+
+  // Phase 4: Optional BYOK AI Automation, Vault, Conversational Refinement & Quality Audit
+  setAiProvider: (provider: AiProviderId) => void;
+  updateAiProviderConfig: (patch: Partial<Omit<AiProviderConfig, 'provider'>>) => void;
+  saveAiKeyToEncryptedVault: (passphrase: string) => Promise<boolean>;
+  unlockAiKeyFromVault: (passphrase: string) => Promise<boolean>;
+  clearAiKeysAndVault: () => void;
+  setAiAutoAuditEnabled: (enabled: boolean) => void;
+  setAiAutoFixOnSevere: (enabled: boolean) => void;
+  setAiReferenceFile: (file: File | null) => Promise<void>;
+  prepareByokRequest: (options: ByokPrepareOptions) => Promise<boolean>;
+  confirmAndSendByokRequest: () => Promise<boolean>;
+  cancelByokRequest: () => void;
+  applyChatTurnRecommendation: (turnId: string, recId?: string) => Promise<void>;
+  undoChatTurn: (turnId: string) => void;
+  clearAiChatHistory: () => void;
+  runQualityAuditNow: () => QualityAuditReport;
+  applyQualityAutoFix: () => void;
+  dismissQualityAudit: () => void;
   setCompareMode: (mode: CompareMode) => void;
   setSplitPosition: (pos: number) => void;
   toggleHistogram: () => void;
@@ -411,7 +497,21 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
   activeTab: 'ai',
   activeModal: 'none',
+  aiModalInitialTab: 'prompt',
   showHistogram: typeof window !== 'undefined' ? window.innerWidth >= 1024 : true,
+
+  aiProviderConfig: createDefaultAiProviderConfig('gemini'),
+  aiProviderSecretsMap: { keys: {}, baseUrls: {}, models: {} },
+  hasEncryptedAiVault: getEncryptedVaultSummary().exists,
+  aiVaultLocked: getEncryptedVaultSummary().exists,
+  aiAutoAuditEnabled: true,
+  aiAutoFixOnSevere: false,
+  aiRequestPending: false,
+  aiRequestStage: null,
+  aiPendingPreview: null,
+  aiChatHistory: [],
+  aiReferenceAttachment: null,
+  activeQualityAudit: null,
   showClipping: false,
   histogram: null,
   eyedropperActive: false,
@@ -431,6 +531,18 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
   bootstrap: async () => {
     await get().refreshStorageLists();
+    const vaultInfo = getEncryptedVaultSummary();
+    if (vaultInfo.exists) {
+      const hintProvider = vaultInfo.providerHint ?? 'gemini';
+      set((s) => ({
+        hasEncryptedAiVault: true,
+        aiVaultLocked: !s.aiProviderConfig.apiKey,
+        aiProviderConfig:
+          s.aiProviderConfig.apiKey
+            ? s.aiProviderConfig
+            : { ...createDefaultAiProviderConfig(hintProvider), persistMode: 'encrypted' },
+      }));
+    }
 
     // Check URL Hash shared recipe (#cgp=...)
     const shared =
@@ -535,6 +647,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         inputColorSpaceOverride: null,
         recommendationThumbs: {},
         parseWarnings: [],
+        aiChatHistory: [],
+        activeQualityAudit: null,
         zoom: 1,
         panX: 0,
         panY: 0,
@@ -598,6 +712,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         inputColorSpaceOverride: null,
         recommendationThumbs: {},
         parseWarnings: [],
+        aiChatHistory: [],
+        activeQualityAudit: null,
         zoom: 1,
         panX: 0,
         panY: 0,
@@ -1159,6 +1275,9 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
     get().commitHistory(`导入 AI 方案：${primary.name}`);
     scheduleDraftSave(get);
+    if (get().aiAutoAuditEnabled) {
+      get().runQualityAuditNow();
+    }
     get().pushToast(
       'success',
       `成功解析 ${doc.recommendations.length} 套 AI 调色方案${res.warnings.length > 0 ? `（自动规范化 ${res.warnings.length} 项）` : ''}`,
@@ -1212,6 +1331,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         activeBuiltInPresetId: null,
         adjustments: createDefaultAdjustments(),
         activeLut: null,
+        activeQualityAudit: null,
       });
       get().commitHistory('取消 AI 方案（恢复原图）');
       scheduleDraftSave(get);
@@ -1233,6 +1353,9 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       activeLut: lut,
     });
     get().commitHistory(`切换方案：${rec.name}`);
+    if (get().aiAutoAuditEnabled) {
+      get().runQualityAuditNow();
+    }
     scheduleDraftSave(get);
   },
 
@@ -1266,6 +1389,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       activeLut: null,
       activeRecommendationId: null,
       activeBuiltInPresetId: null,
+      activeQualityAudit: null,
     });
     get().commitHistory('重置全部调色参数');
     scheduleDraftSave(get);
@@ -1329,6 +1453,654 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
   setActiveTab: (tab) => set({ activeTab: tab, eyedropperActive: false }),
   setActiveModal: (modal) => set({ activeModal: modal }),
+  openAiModal: (tab = 'prompt') => set({ activeModal: 'ai', aiModalInitialTab: tab }),
+
+  setAiProvider: (provider) => {
+    const s = get();
+    const prev = s.aiProviderConfig;
+    const nextSecrets = {
+      keys: { ...s.aiProviderSecretsMap.keys, [prev.provider]: prev.apiKey },
+      baseUrls: { ...s.aiProviderSecretsMap.baseUrls, [prev.provider]: prev.baseUrl },
+      models: { ...s.aiProviderSecretsMap.models, [prev.provider]: prev.model },
+    };
+    const preset = AI_PROVIDER_CATALOG[provider];
+    set({
+      aiProviderSecretsMap: nextSecrets,
+      aiProviderConfig: {
+        provider,
+        apiKey: nextSecrets.keys[provider] ?? '',
+        baseUrl: nextSecrets.baseUrls[provider] ?? preset.defaultBaseUrl,
+        model: nextSecrets.models[provider] ?? preset.defaultModel,
+        temperature: prev.temperature,
+        persistMode: prev.persistMode,
+      },
+    });
+  },
+
+  updateAiProviderConfig: (patch) => {
+    set((s) => {
+      const next: AiProviderConfig = { ...s.aiProviderConfig, ...patch };
+      return {
+        aiProviderConfig: next,
+        aiProviderSecretsMap: {
+          keys: { ...s.aiProviderSecretsMap.keys, [next.provider]: next.apiKey },
+          baseUrls: { ...s.aiProviderSecretsMap.baseUrls, [next.provider]: next.baseUrl },
+          models: { ...s.aiProviderSecretsMap.models, [next.provider]: next.model },
+        },
+      };
+    });
+  },
+
+  saveAiKeyToEncryptedVault: async (passphrase) => {
+    const s = get();
+    const cfg = s.aiProviderConfig;
+    const mergedKeys = { ...s.aiProviderSecretsMap.keys, [cfg.provider]: cfg.apiKey.trim() };
+    const mergedUrls = { ...s.aiProviderSecretsMap.baseUrls, [cfg.provider]: cfg.baseUrl.trim() };
+    const mergedModels = { ...s.aiProviderSecretsMap.models, [cfg.provider]: cfg.model.trim() };
+    const hasAnyKey = Object.values(mergedKeys).some((k) => Boolean(k && k.trim()));
+    if (!hasAnyKey) {
+      get().pushToast('warning', '请先填入至少一个模型的 API Key 再加密保存');
+      return false;
+    }
+
+    try {
+      const record = await encryptSecretPayload(
+        {
+          provider: cfg.provider,
+          keys: mergedKeys,
+          baseUrls: mergedUrls,
+          models: mergedModels,
+        },
+        passphrase,
+      );
+      saveEncryptedVault(record);
+      set({
+        aiProviderConfig: { ...cfg, persistMode: 'encrypted' },
+        aiProviderSecretsMap: { keys: mergedKeys, baseUrls: mergedUrls, models: mergedModels },
+        hasEncryptedAiVault: true,
+        aiVaultLocked: false,
+      });
+      get().pushToast('success', 'API Key 已通过 PBKDF2 + AES-GCM 本地加密保存（绝不明文存储）');
+      return true;
+    } catch (err) {
+      get().pushToast('error', err instanceof Error ? err.message : '本地加密保存失败');
+      return false;
+    }
+  },
+
+  unlockAiKeyFromVault: async (passphrase) => {
+    const record = loadEncryptedVault();
+    if (!record) {
+      set({ hasEncryptedAiVault: false, aiVaultLocked: false });
+      get().pushToast('info', '本地没有已保存的加密密钥库');
+      return false;
+    }
+    try {
+      const data = await decryptSecretPayload(record, passphrase);
+      const activeProvider = data.provider || 'gemini';
+      const preset = AI_PROVIDER_CATALOG[activeProvider];
+      set({
+        aiProviderSecretsMap: {
+          keys: data.keys ?? {},
+          baseUrls: data.baseUrls ?? {},
+          models: data.models ?? {},
+        },
+        aiProviderConfig: {
+          provider: activeProvider,
+          apiKey: data.keys?.[activeProvider] ?? '',
+          baseUrl: data.baseUrls?.[activeProvider] || preset.defaultBaseUrl,
+          model: data.models?.[activeProvider] || preset.defaultModel,
+          temperature: get().aiProviderConfig.temperature,
+          persistMode: 'encrypted',
+        },
+        hasEncryptedAiVault: true,
+        aiVaultLocked: false,
+      });
+      get().pushToast('success', `已解锁本地加密密钥库（当前模型：${preset.shortLabel}）`);
+      return true;
+    } catch (err) {
+      get().pushToast('error', err instanceof Error ? err.message : '解锁失败');
+      return false;
+    }
+  },
+
+  clearAiKeysAndVault: () => {
+    clearEncryptedVault();
+    const currentProvider = get().aiProviderConfig.provider;
+    set({
+      aiProviderConfig: createDefaultAiProviderConfig(currentProvider),
+      aiProviderSecretsMap: { keys: {}, baseUrls: {}, models: {} },
+      hasEncryptedAiVault: false,
+      aiVaultLocked: false,
+      aiPendingPreview: null,
+    });
+    get().pushToast('info', '已彻底清空内存与本地加密存储中的所有 API Key');
+  },
+
+  setAiAutoAuditEnabled: (enabled) => set({ aiAutoAuditEnabled: enabled }),
+  setAiAutoFixOnSevere: (enabled) => set({ aiAutoFixOnSevere: enabled }),
+
+  setAiReferenceFile: async (file) => {
+    if (!file) {
+      set({ aiReferenceAttachment: null });
+      return;
+    }
+    try {
+      const att = await prepareReferenceAiAttachment(file, 1024);
+      set({ aiReferenceAttachment: att });
+      get().pushToast(
+        'success',
+        `参考图已本地压缩去元数据：${file.name}（${att.width}×${att.height} · ${Math.round(att.byteSize / 1024)} KB）`,
+      );
+    } catch (err) {
+      get().pushToast('error', err instanceof Error ? err.message : '处理参考图失败');
+    }
+  },
+
+  prepareByokRequest: async (options) => {
+    const s = get();
+    if (!s.media && !s.videoMedia) {
+      get().pushToast('warning', '请先导入一张照片或一段视频');
+      return false;
+    }
+    if (!s.aiProviderConfig.apiKey.trim()) {
+      get().pushToast('warning', '请先在 BYOK 配置区填写 API Key 或解锁本地加密密钥库');
+      return false;
+    }
+    if (options.mode === 'reference_match' && !s.aiReferenceAttachment) {
+      get().pushToast('warning', '参考图匹配模式需要先选择一张本地风格参考图');
+      return false;
+    }
+
+    let endpoint: { url: string; host: string };
+    try {
+      endpoint = buildProviderEndpointUrl(s.aiProviderConfig);
+    } catch (err) {
+      get().pushToast('error', err instanceof Error ? err.message : 'API Endpoint 配置无效');
+      return false;
+    }
+
+    set({ aiRequestPending: true, aiRequestStage: '正在本地生成脱敏压缩分析图（剥离 EXIF/GPS）...' });
+    try {
+      const sourceContext = s.videoMedia
+        ? {
+            media_type: 'video' as const,
+            color_space: s.videoMedia.metadata.colorSpaceLabel,
+            width: s.videoMedia.originalWidth,
+            height: s.videoMedia.originalHeight,
+            duration_sec: s.videoMedia.durationSec,
+            fps: s.videoMedia.fps,
+            video_codec: s.videoMedia.metadata.videoCodec,
+            audio_codec: s.videoMedia.metadata.audioCodec ?? undefined,
+            input_profile: s.adjustments.input_profile,
+            keyframe_count: s.videoKeyframes.length || 4,
+          }
+        : s.media
+          ? {
+              media_type: 'photo' as const,
+              color_space: s.media.metadata.colorSpace,
+              width: s.media.metadata.width,
+              height: s.media.metadata.height,
+              camera_make: s.media.metadata.cameraMake,
+              camera_model: s.media.metadata.cameraModel,
+              has_hdr_gain_map: s.media.metadata.hasHdrGainMap,
+            }
+          : undefined;
+
+      const attachments: AiImageAttachment[] = [];
+      let promptText = '';
+      let userInstruction = '';
+
+      if (options.mode === 'quality_autofix') {
+        const report = s.activeQualityAudit ?? get().runQualityAuditNow();
+        promptText = buildQualityCorrectionPrompt(s.adjustments, report, sourceContext);
+        userInstruction = `自动质检纠偏（检出 ${report.issues.length} 项风险）`;
+        const ba = await prepareBeforeAfterAiAttachment(
+          s.media,
+          s.videoMedia,
+          s.adjustments,
+          s.transform,
+          s.activeLut,
+        );
+        attachments.push(ba);
+      } else if (options.mode === 'iterative_refine') {
+        const feedback = (options.refineRequest || '整体再柔和通透一点，保持当前风格基调').trim();
+        userInstruction = feedback;
+        promptText = buildAiPrompt({
+          mode: 'iterative_refine',
+          refineRequest: feedback,
+          currentAdjustments: s.adjustments,
+          sourceContext,
+          crossShotConsistency: options.crossShotConsistency,
+        });
+        if (options.includeBeforeAfter !== false) {
+          const ba = await prepareBeforeAfterAiAttachment(
+            s.media,
+            s.videoMedia,
+            s.adjustments,
+            s.transform,
+            s.activeLut,
+          );
+          attachments.push(ba);
+        } else {
+          const srcAtt = await prepareSourceAiAttachment(
+            s.media,
+            s.videoMedia,
+            s.videoKeyframes,
+            () => get().extractKeyframesForActiveVideo(4),
+          );
+          attachments.push(srcAtt);
+        }
+      } else {
+        const srcAtt = await prepareSourceAiAttachment(
+          s.media,
+          s.videoMedia,
+          s.videoKeyframes,
+          () => get().extractKeyframesForActiveVideo(4),
+        );
+        attachments.push(srcAtt);
+
+        if (options.mode === 'reference_match' && s.aiReferenceAttachment) {
+          attachments.push(s.aiReferenceAttachment);
+          userInstruction = options.styleRequest?.trim()
+            ? `参考图匹配：${options.styleRequest.trim()}`
+            : `参考图自动匹配（${s.aiReferenceAttachment.label}）`;
+        } else if (options.mode === 'custom_style') {
+          userInstruction = (options.styleRequest || '胶片质感，通透自然').trim();
+        } else {
+          userInstruction = s.videoMedia ? '视频关键帧智能调色推荐' : 'AI 智能审美分析与调色推荐';
+        }
+
+        promptText = buildAiPrompt({
+          mode: options.mode,
+          styleRequest: options.styleRequest,
+          currentAdjustments: s.adjustments,
+          sourceContext,
+          crossShotConsistency: options.crossShotConsistency,
+        });
+      }
+
+      // Build multi-turn context (text-only historical summary so we don't re-upload old images)
+      const messages: AiConversationMessage[] = [];
+      let conversationTurnsIncluded = 0;
+      if (options.mode === 'iterative_refine' || options.mode === 'quality_autofix') {
+        const priorTurns = s.aiChatHistory.filter((t) => !t.error).slice(-4);
+        for (const turn of priorTurns) {
+          if (turn.role === 'user') {
+            messages.push({ role: 'user', text: `历史需求：${turn.text}` });
+            conversationTurnsIncluded++;
+          } else if (turn.role === 'assistant') {
+            const summaryJson = turn.parsedDocument?.recommendations?.[0]
+              ? JSON.stringify(toSparseAdjustments(turn.parsedDocument.recommendations[0].adjustments))
+              : '';
+            messages.push({
+              role: 'assistant',
+              text: summaryJson
+                ? `上轮已生成方案「${turn.parsedDocument?.recommendations?.[0]?.name ?? ''}」稀疏参数：${summaryJson}`
+                : turn.text,
+            });
+            conversationTurnsIncluded++;
+          }
+        }
+      }
+      messages.push({ role: 'user', text: promptText, attachments });
+
+      const textBytes = new TextEncoder().encode(
+        messages.map((m) => m.text).join('\n'),
+      ).byteLength;
+      const imgBytes = attachments.reduce((acc, a) => acc + a.byteSize, 0);
+
+      const preview: AiRequestPreview = {
+        id: `req_${Date.now().toString(36)}`,
+        mode: options.mode,
+        provider: s.aiProviderConfig.provider,
+        providerLabel: AI_PROVIDER_CATALOG[s.aiProviderConfig.provider].label,
+        model: s.aiProviderConfig.model,
+        endpointUrl: endpoint.url,
+        endpointHost: endpoint.host,
+        promptText,
+        userInstruction,
+        attachments,
+        messages,
+        totalBytesEstimate: textBytes + imgBytes,
+        conversationTurnsIncluded,
+        guarantees: [
+          '原始高分辨率照片/原视频文件绝不会离开您的设备',
+          '所有发送图像均已通过 Canvas 重编码为轻量化 JPEG，100% 剥离 EXIF、相机序列号与 GPS 经纬度',
+          '请求直接由您的浏览器发往上方目标服务商，不经过本项目任何服务器',
+        ],
+      };
+
+      set({
+        aiRequestPending: false,
+        aiRequestStage: null,
+        aiPendingPreview: preview,
+      });
+      return true;
+    } catch (err) {
+      set({ aiRequestPending: false, aiRequestStage: null });
+      get().pushToast('error', err instanceof Error ? err.message : '准备 AI 分析负载失败');
+      return false;
+    }
+  },
+
+  confirmAndSendByokRequest: async () => {
+    const s = get();
+    const preview = s.aiPendingPreview;
+    if (!preview) return false;
+
+    if (activeByokAbortController) {
+      activeByokAbortController.abort();
+    }
+    const controller = new AbortController();
+    activeByokAbortController = controller;
+
+    const snapshotBefore = cloneAdjustments(s.adjustments);
+    const userTurn: AiChatTurn = {
+      id: `turn_u_${Date.now().toString(36)}`,
+      role: 'user',
+      timestamp: Date.now(),
+      text: preview.userInstruction,
+      mode: preview.mode,
+      provider: preview.provider,
+      model: preview.model,
+      attachedBeforeAfter: preview.attachments.some((a) => a.role === 'before_after_collage'),
+      attachedReference: preview.attachments.some((a) => a.role === 'reference_photo'),
+    };
+
+    set((state) => ({
+      aiRequestPending: true,
+      aiRequestStage: `正在直连 ${preview.providerLabel} (${preview.model}) 分析画面...`,
+      aiChatHistory: [...state.aiChatHistory, userTurn],
+    }));
+
+    try {
+      const resp = await callByokProvider(
+        get().aiProviderConfig,
+        preview.messages,
+        controller.signal,
+      );
+
+      const parsed = parseCgpText(resp.rawText);
+      if (!parsed.ok) {
+        const errMsg = `AI 返回内容未通过 CGP 协议校验：${parsed.error}（${parsed.details[0] || ''}）`;
+        const errTurn: AiChatTurn = {
+          id: `turn_a_${Date.now().toString(36)}`,
+          role: 'assistant',
+          timestamp: Date.now(),
+          text: errMsg,
+          mode: preview.mode,
+          provider: resp.provider,
+          model: resp.model,
+          latencyMs: resp.latencyMs,
+          error: errMsg,
+        };
+        set((state) => ({
+          aiRequestPending: false,
+          aiRequestStage: null,
+          aiPendingPreview: null,
+          aiChatHistory: [...state.aiChatHistory, errTurn],
+        }));
+        get().pushToast('error', errMsg);
+        return false;
+      }
+
+      const doc = parsed.document;
+      const primary = doc.recommendations.find((r) => r.recommended) ?? doc.recommendations[0];
+      let appliedAdj = cloneAdjustments(primary.adjustments);
+
+      // Preserve active video Log IDT if AI omitted input_profile
+      if (get().videoMedia && appliedAdj.input_profile === 'standard' && snapshotBefore.input_profile !== 'standard') {
+        appliedAdj.input_profile = snapshotBefore.input_profile;
+      }
+
+      const lut = appliedAdj.lut ? await lutRegistry.ensureLoaded(appliedAdj.lut.id) : null;
+
+      // Compute instant rendered histogram on a tiny GPU pass for objective post-AI quality audit
+      let quickHist = get().histogram;
+      const curMedia = get().media;
+      const curVideo = get().videoMedia;
+      if (curMedia) {
+        quickHist =
+          computeQuickHistogramForAdjustments(
+            curMedia.proxyCanvas,
+            curMedia.proxyCanvas.width,
+            curMedia.proxyCanvas.height,
+            appliedAdj,
+            get().transform,
+            lut,
+          ) ?? quickHist;
+      } else if (curVideo) {
+        quickHist =
+          computeQuickHistogramForAdjustments(
+            curVideo.videoElement,
+            curVideo.videoElement.videoWidth || curVideo.originalWidth,
+            curVideo.videoElement.videoHeight || curVideo.originalHeight,
+            appliedAdj,
+            get().transform,
+            lut,
+          ) ?? quickHist;
+      }
+
+      let auditReport: QualityAuditReport | null = null;
+      let autoFixedNotice = '';
+      if (get().aiAutoAuditEnabled) {
+        auditReport = auditGradingQuality({
+          adjustments: appliedAdj,
+          analysis: doc.analysis,
+          parseWarnings: parsed.warnings,
+          histogram: quickHist,
+          mediaType: curVideo ? 'video' : 'photo',
+        });
+
+        if (get().aiAutoFixOnSevere && auditReport.grade === 'risk') {
+          const fixRes = autoFixGradingQuality(appliedAdj, auditReport, {
+            skinTonePresent: doc.analysis.skin_tone_present,
+            mediaType: curVideo ? 'video' : 'photo',
+          });
+          appliedAdj = fixRes.fixed;
+          primary.adjustments = cloneAdjustments(appliedAdj);
+          autoFixedNotice =
+            fixRes.changes.length > 0 ? `（已自动软修正：${fixRes.changes.join('；')}）` : '';
+          auditReport = auditGradingQuality({
+            adjustments: appliedAdj,
+            analysis: doc.analysis,
+            parseWarnings: parsed.warnings,
+            histogram: quickHist,
+            mediaType: curVideo ? 'video' : 'photo',
+          });
+        }
+      }
+
+      const recNames = doc.recommendations.map((r) => `「${r.name}」`).join('、');
+      const assistantTurn: AiChatTurn = {
+        id: `turn_a_${Date.now().toString(36)}`,
+        role: 'assistant',
+        timestamp: Date.now(),
+        text: `已生成 ${doc.recommendations.length} 套方案：${recNames}。当前已应用主推方案「${primary.name}」${autoFixedNotice}。`,
+        mode: preview.mode,
+        provider: resp.provider,
+        model: resp.model,
+        latencyMs: resp.latencyMs,
+        parsedDocument: doc,
+        appliedRecommendationId: primary.id,
+        qualityAudit: auditReport ?? undefined,
+        snapshotBefore,
+      };
+
+      set((state) => ({
+        cgpDocument: doc,
+        activeRecommendationId: primary.id,
+        activeBuiltInPresetId: null,
+        compareRecommendationId: doc.recommendations.length > 1 ? doc.recommendations[1].id : null,
+        adjustments: appliedAdj,
+        activeLut: lut,
+        recommendationThumbs: {},
+        parseWarnings: parsed.warnings,
+        activeQualityAudit: auditReport,
+        aiRequestPending: false,
+        aiRequestStage: null,
+        aiPendingPreview: null,
+        aiChatHistory: [...state.aiChatHistory, assistantTurn],
+      }));
+
+      get().commitHistory(`BYOK AI：${primary.name}`);
+      scheduleDraftSave(get);
+      get().pushToast(
+        'success',
+        `${preview.providerLabel} 已返回 ${doc.recommendations.length} 套方案（${(resp.latencyMs / 1000).toFixed(1)}s），已自动应用「${primary.name}」`,
+      );
+      return true;
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : 'BYOK AI 请求失败';
+      const isCancelled = errMsg.includes('取消');
+      if (!isCancelled) {
+        const errTurn: AiChatTurn = {
+          id: `turn_a_${Date.now().toString(36)}`,
+          role: 'assistant',
+          timestamp: Date.now(),
+          text: errMsg,
+          mode: preview.mode,
+          provider: preview.provider,
+          model: preview.model,
+          error: errMsg,
+        };
+        set((state) => ({
+          aiChatHistory: [...state.aiChatHistory, errTurn],
+        }));
+      }
+      set({
+        aiRequestPending: false,
+        aiRequestStage: null,
+        aiPendingPreview: null,
+      });
+      get().pushToast(isCancelled ? 'info' : 'error', errMsg);
+      return false;
+    } finally {
+      if (activeByokAbortController === controller) {
+        activeByokAbortController = null;
+      }
+    }
+  },
+
+  cancelByokRequest: () => {
+    if (activeByokAbortController) {
+      activeByokAbortController.abort();
+      activeByokAbortController = null;
+    }
+    set({
+      aiRequestPending: false,
+      aiRequestStage: null,
+      aiPendingPreview: null,
+    });
+  },
+
+  applyChatTurnRecommendation: async (turnId, recId) => {
+    const turn = get().aiChatHistory.find((t) => t.id === turnId);
+    const doc = turn?.parsedDocument;
+    if (!doc || doc.recommendations.length === 0) return;
+    const rec =
+      (recId ? doc.recommendations.find((r) => r.id === recId) : null) ??
+      doc.recommendations.find((r) => r.recommended) ??
+      doc.recommendations[0];
+    const nextAdj = cloneAdjustments(rec.adjustments);
+    const lut = nextAdj.lut ? await lutRegistry.ensureLoaded(nextAdj.lut.id) : null;
+    set({
+      cgpDocument: doc,
+      activeRecommendationId: rec.id,
+      activeBuiltInPresetId: null,
+      compareRecommendationId: doc.recommendations.length > 1 ? doc.recommendations[1].id : null,
+      adjustments: nextAdj,
+      activeLut: lut,
+      recommendationThumbs: {},
+    });
+    get().commitHistory(`对话恢复方案：${rec.name}`);
+    if (get().aiAutoAuditEnabled) {
+      get().runQualityAuditNow();
+    }
+    scheduleDraftSave(get);
+  },
+
+  undoChatTurn: (turnId) => {
+    const turn = get().aiChatHistory.find((t) => t.id === turnId);
+    if (!turn?.snapshotBefore) return;
+    const restored = cloneAdjustments(turn.snapshotBefore);
+    set({
+      adjustments: restored,
+      activeLut: restored.lut ? lutRegistry.getLoaded(restored.lut.id) : null,
+      activeRecommendationId: null,
+    });
+    get().commitHistory('撤销本轮 AI 微调');
+    if (get().aiAutoAuditEnabled) {
+      get().runQualityAuditNow();
+    }
+    scheduleDraftSave(get);
+    get().pushToast('info', '已回退至该轮 AI 微调前的参数状态');
+  },
+
+  clearAiChatHistory: () => {
+    set({ aiChatHistory: [] });
+    get().pushToast('info', '已清空当前素材的 AI 对话记录');
+  },
+
+  runQualityAuditNow: () => {
+    const s = get();
+    const report = auditGradingQuality({
+      adjustments: s.adjustments,
+      analysis: s.cgpDocument?.analysis ?? null,
+      parseWarnings: s.parseWarnings,
+      histogram: s.histogram,
+      mediaType: s.videoMedia ? 'video' : 'photo',
+    });
+    set({ activeQualityAudit: report });
+    return report;
+  },
+
+  applyQualityAutoFix: () => {
+    const s = get();
+    const report = s.activeQualityAudit ?? get().runQualityAuditNow();
+    const { fixed, changes } = autoFixGradingQuality(s.adjustments, report, {
+      skinTonePresent: Boolean(s.cgpDocument?.analysis?.skin_tone_present),
+      mediaType: s.videoMedia ? 'video' : 'photo',
+    });
+
+    if (changes.length === 0) {
+      get().pushToast('info', '当前参数已处于安全区间，无需修正');
+      return;
+    }
+
+    // Re-evaluate post-fix histogram if media is loaded
+    let postHist = s.histogram;
+    if (s.media) {
+      postHist =
+        computeQuickHistogramForAdjustments(
+          s.media.proxyCanvas,
+          s.media.proxyCanvas.width,
+          s.media.proxyCanvas.height,
+          fixed,
+          s.transform,
+          s.activeLut,
+        ) ?? postHist;
+    }
+
+    const updatedReport = auditGradingQuality({
+      adjustments: fixed,
+      analysis: s.cgpDocument?.analysis ?? null,
+      parseWarnings: [],
+      histogram: postHist,
+      mediaType: s.videoMedia ? 'video' : 'photo',
+    });
+
+    set({
+      adjustments: fixed,
+      activeQualityAudit: updatedReport,
+    });
+    get().commitHistory('质检自动软修正');
+    scheduleDraftSave(get);
+    get().pushToast('success', `已完成本地软修正：${changes.join('；')}`);
+  },
+
+  dismissQualityAudit: () => set({ activeQualityAudit: null }),
   setCompareMode: (mode) => set({ compareMode: mode }),
   setSplitPosition: (pos) => set({ splitPosition: Math.min(0.98, Math.max(0.02, pos)) }),
   toggleHistogram: () => set((s) => ({ showHistogram: !s.showHistogram })),
@@ -1479,8 +2251,20 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   wipeAllLocalData: async () => {
     await clearAllLocalStorageData();
     await clearActiveDraft().catch(() => undefined);
-    set({ localPresets: [], savedProjects: [] });
-    get().pushToast('info', '已清理所有本地项目、预设与草稿缓存。');
+    clearEncryptedVault();
+    const provider = get().aiProviderConfig.provider;
+    set({
+      localPresets: [],
+      savedProjects: [],
+      aiProviderConfig: createDefaultAiProviderConfig(provider),
+      aiProviderSecretsMap: { keys: {}, baseUrls: {}, models: {} },
+      hasEncryptedAiVault: false,
+      aiVaultLocked: false,
+      aiChatHistory: [],
+      aiPendingPreview: null,
+      activeQualityAudit: null,
+    });
+    get().pushToast('info', '已清理所有本地项目、预设、草稿缓存与加密 AI 密钥库。');
   },
 
   pushToast: (type, message) => {
