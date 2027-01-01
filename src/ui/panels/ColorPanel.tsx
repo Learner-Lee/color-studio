@@ -1,13 +1,25 @@
 import React from 'react';
-import { Pipette, RotateCcw } from 'lucide-react';
+import { AlertTriangle, Pipette, RotateCcw } from 'lucide-react';
+import { SoftProofMode } from '../../core/engine/RenderBackend';
 import { useStudioStore } from '../../store/useStudioStore';
 import { StudioSlider } from '../components/StudioSlider';
+
+const SOFT_PROOF_OPTIONS: Array<{ id: SoftProofMode; label: string }> = [
+  { id: 'off', label: '关闭' },
+  { id: 'srgb', label: 'sRGB' },
+  { id: 'display-p3', label: 'P3' },
+  { id: 'adobe-rgb', label: 'Adobe RGB' },
+];
 
 export const ColorPanel: React.FC = () => {
   const color = useStudioStore((s) => s.adjustments.color);
   const eyedropperActive = useStudioStore((s) => s.eyedropperActive);
+  const softProof = useStudioStore((s) => s.softProof);
+  const showGamutWarning = useStudioStore((s) => s.showGamutWarning);
   const setColorParam = useStudioStore((s) => s.setColorParam);
   const setEyedropperActive = useStudioStore((s) => s.setEyedropperActive);
+  const setSoftProof = useStudioStore((s) => s.setSoftProof);
+  const toggleGamutWarning = useStudioStore((s) => s.toggleGamutWarning);
   const commitHistory = useStudioStore((s) => s.commitHistory);
   const setIsInteracting = useStudioStore((s) => s.setIsInteracting);
 
@@ -89,6 +101,45 @@ export const ColorPanel: React.FC = () => {
         onInteractChange={setIsInteracting}
         testId="slider-saturation"
       />
+
+      {/* Soft Proofing & Out-of-Gamut Warning */}
+      <div className="mt-3 rounded-xl border border-white/10 bg-white/[0.025] p-2.5 space-y-2">
+        <div className="flex items-center justify-between">
+          <span className="text-[11px] font-medium text-zinc-300">目标色域软打样（Soft Proofing）</span>
+          {softProof !== 'off' && (
+            <button
+              type="button"
+              onClick={toggleGamutWarning}
+              className={`flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                showGamutWarning
+                  ? 'bg-fuchsia-500 text-black'
+                  : 'border border-white/10 bg-white/5 text-zinc-300 hover:bg-white/10'
+              }`}
+              data-testid="btn-gamut-warning"
+            >
+              <AlertTriangle className="h-3 w-3" />
+              <span>超色域警告</span>
+            </button>
+          )}
+        </div>
+        <div className="grid grid-cols-4 gap-1">
+          {SOFT_PROOF_OPTIONS.map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={() => setSoftProof(opt.id)}
+              className={`rounded-lg border py-1 text-[10px] font-medium transition-colors ${
+                softProof === opt.id
+                  ? 'border-amber-400 bg-amber-500/15 text-amber-200'
+                  : 'border-white/10 bg-white/[0.03] text-zinc-400 hover:text-zinc-200'
+              }`}
+              data-testid={`soft-proof-${opt.id}`}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+      </div>
     </div>
   );
 };

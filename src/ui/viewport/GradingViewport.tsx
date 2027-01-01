@@ -17,7 +17,8 @@ import {
   computeTransformedDimensions,
   computeWhiteBalanceFromSample,
 } from '../../core/color/colorMath';
-import { WebGL2Backend } from '../../core/engine/webgl2/WebGL2Backend';
+import { RenderBackend, WorkingColorSpace } from '../../core/engine/RenderBackend';
+import { createRenderBackend } from '../../core/engine/createRenderBackend';
 import { ThumbnailQueue } from '../../core/engine/ThumbnailQueue';
 import { lutRegistry } from '../../store/lutRegistry';
 import { useStudioStore } from '../../store/useStudioStore';
@@ -36,13 +37,14 @@ export const GradingViewport: React.FC<GradingViewportProps> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const backendRef = useRef<WebGL2Backend | null>(null);
+  const backendRef = useRef<RenderBackend | null>(null);
   const thumbQueueRef = useRef<ThumbnailQueue | null>(null);
   const histTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [containerSize, setContainerSize] = useState({ width: 640, height: 480 });
   const [holdingOriginal, setHoldingOriginal] = useState(false);
   const [draggingSplit, setDraggingSplit] = useState(false);
+  const [backendReadyRev, setBackendReadyRev] = useState(0);
 
   // Touch pinch/pan tracking
   const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
@@ -60,6 +62,12 @@ export const GradingViewport: React.FC<GradingViewportProps> = ({
 
   const media = useStudioStore((s) => s.media);
   const isLoadingMedia = useStudioStore((s) => s.isLoadingMedia);
+  const loadProgressText = useStudioStore((s) => s.loadProgressText);
+  const capabilities = useStudioStore((s) => s.capabilities);
+  const preferredBackend = useStudioStore((s) => s.preferredBackend);
+  const inputColorSpaceOverride = useStudioStore((s) => s.inputColorSpaceOverride);
+  const softProof = useStudioStore((s) => s.softProof);
+  const showGamutWarning = useStudioStore((s) => s.showGamutWarning);
   const adjustments = useStudioStore((s) => s.adjustments);
   const transform = useStudioStore((s) => s.transform);
   const activeLut = useStudioStore((s) => s.activeLut);
@@ -87,6 +95,8 @@ export const GradingViewport: React.FC<GradingViewportProps> = ({
   const setZoomPan = useStudioStore((s) => s.setZoomPan);
   const resetZoomPan = useStudioStore((s) => s.resetZoomPan);
   const setContextLost = useStudioStore((s) => s.setContextLost);
+  const setActiveBackendCapabilities = useStudioStore((s) => s.setActiveBackendCapabilities);
+  const pushToast = useStudioStore((s) => s.pushToast);
   const setRecommendationThumb = useStudioStore((s) => s.setRecommendationThumb);
   const applyWhiteBalanceSample = useStudioStore((s) => s.applyWhiteBalanceSample);
   const setCropRect = useStudioStore((s) => s.setCropRect);
@@ -155,50 +165,89 @@ export const GradingViewport: React.FC<GradingViewportProps> = ({
     return { width: Math.round(cssW), height: Math.round(cssH) };
   }, [media, transform, containerSize, isCropEditing]);
 
-  // Initialize WebGL2 backend once
+  const effectiveInputSpace: WorkingColorSpace = useMemo(() => {
+    if (inputColorSpaceOverride) return inputColorSpaceOverride;
+    const cs = media?.metadata.colorSpace;
+    if (cs === 'display-p3') return 'display-p3';
+    if (cs === 'adobe-rgb') return 'adobe-rgb';
+    return 'srgb';
+  }, [inputColorSpaceOverride, media]);
+
+  // Initialize progressive GPU backend (WebGPU preferred when enabled, safe WebGL 2.0 fallback)
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
 
-    const backend = new WebGL2Backend(canvas);
-    backendRef.current = backend;
+    let cancelled = false;
+    let mountedBackend: RenderBackend | null = null;
+    let offLost: (() => void) | null = null;
+    let offRestored: (() => void) | null = null;
+
     thumbQueueRef.current = new ThumbnailQueue();
 
-    const offLost = backend.onContextLost(() => setContextLost(true));
-    const offRestored = backend.onContextRestored(() => setContextLost(false));
-
-    onCaptureThumbnailReady?.(() => {
+    void (async () => {
       try {
-        return canvas.toDataURL('image/jpeg', 0.72);
-      } catch {
-        return '';
+        const { backend, fallbackReason } = await createRenderBackend(canvas, preferredBackend);
+        if (cancelled) {
+          backend.dispose();
+          return;
+        }
+        mountedBackend = backend;
+        backendRef.current = backend;
+        setActiveBackendCapabilities(backend.capabilities, fallbackReason ?? null);
+        if (fallbackReason) {
+          pushToast('warning', fallbackReason);
+        }
+
+        offLost = backend.onContextLost(() => setContextLost(true));
+        offRestored = backend.onContextRestored(() => setContextLost(false));
+
+        onCaptureThumbnailReady?.(() => {
+          try {
+            return canvas.toDataURL('image/jpeg', 0.72);
+          } catch {
+            return '';
+          }
+        });
+
+        setBackendReadyRev((r) => r + 1);
+      } catch (err) {
+        if (!cancelled) {
+          const msg = err instanceof Error ? err.message : 'GPU 渲染后端初始化失败';
+          pushToast('error', msg);
+        }
       }
-    });
+    })();
 
     return () => {
-      offLost();
-      offRestored();
-      backend.dispose();
+      cancelled = true;
+      offLost?.();
+      offRestored?.();
+      mountedBackend?.dispose();
       backendRef.current = null;
       thumbQueueRef.current?.dispose();
       thumbQueueRef.current = null;
     };
-  }, [onCaptureThumbnailReady, setContextLost]);
+  }, [preferredBackend, onCaptureThumbnailReady, setContextLost, setActiveBackendCapabilities, pushToast]);
 
-  // Upload proxy image to GPU when media changes
+  // Upload proxy image to GPU when media, backend, or input color space changes
   useEffect(() => {
     const backend = backendRef.current;
     if (!backend || !media) return;
 
-    const cs = media.metadata.colorSpace === 'display-p3' ? 'display-p3' : 'srgb';
-    backend.setSourceImage(media.proxyCanvas, media.proxyWidth, media.proxyHeight, cs);
-    thumbQueueRef.current?.setSource(media.proxyCanvas, media.proxyWidth, media.proxyHeight);
-  }, [media]);
+    backend.setSourceImage(media.proxyCanvas, media.proxyWidth, media.proxyHeight, effectiveInputSpace);
+    thumbQueueRef.current?.setSource(
+      media.proxyCanvas,
+      media.proxyWidth,
+      media.proxyHeight,
+      effectiveInputSpace,
+    );
+  }, [media, effectiveInputSpace, backendReadyRev]);
 
-  // Upload active 3D LUT when changed
+  // Upload active 3D LUT when changed or backend re-initialized
   useEffect(() => {
     backendRef.current?.setLut(activeLut);
-  }, [activeLut]);
+  }, [activeLut, backendReadyRev]);
 
   // Render preview frame on every visual state update
   useEffect(() => {
@@ -222,6 +271,8 @@ export const GradingViewport: React.FC<GradingViewportProps> = ({
       compareAdjustments: compareRec?.adjustments ?? null,
       compareLut,
       showClipping: !holdingOriginal && showClipping,
+      softProof: holdingOriginal ? 'off' : softProof,
+      showGamutWarning: !holdingOriginal && softProof !== 'off' && showGamutWarning,
       uncroppedForEditing: isCropEditing,
     });
 
@@ -229,9 +280,13 @@ export const GradingViewport: React.FC<GradingViewportProps> = ({
     if (showHistogram) {
       if (histTimerRef.current) clearTimeout(histTimerRef.current);
       histTimerRef.current = setTimeout(() => {
-        if (!backendRef.current || contextLost) return;
-        const hist = backendRef.current.computeHistogram(adjustments, transform);
-        setHistogram(hist);
+        const activeBackend = backendRef.current;
+        if (!activeBackend || contextLost) return;
+        void Promise.resolve(activeBackend.computeHistogram(adjustments, transform))
+          .then((hist) => {
+            if (hist) setHistogram(hist);
+          })
+          .catch(() => undefined);
       }, 65);
     }
   }, [
@@ -245,10 +300,14 @@ export const GradingViewport: React.FC<GradingViewportProps> = ({
     splitPosition,
     holdingOriginal,
     showClipping,
+    softProof,
+    showGamutWarning,
     showHistogram,
     displayBox,
     isCropEditing,
     contextLost,
+    effectiveInputSpace,
+    backendReadyRev,
     setHistogram,
   ]);
 
@@ -305,10 +364,11 @@ export const GradingViewport: React.FC<GradingViewportProps> = ({
       const rect = canvas.getBoundingClientRect();
       const nx = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
       const ny = Math.min(1, Math.max(0, (clientY - rect.top) / rect.height));
-      const rgb = backend.sampleSourcePixel(nx, ny, transform);
-      if (!rgb) return;
-      const { temperature, tint } = computeWhiteBalanceFromSample(rgb[0], rgb[1], rgb[2]);
-      applyWhiteBalanceSample(temperature, tint);
+      void Promise.resolve(backend.sampleSourcePixel(nx, ny, transform)).then((rgb) => {
+        if (!rgb) return;
+        const { temperature, tint } = computeWhiteBalanceFromSample(rgb[0], rgb[1], rgb[2]);
+        applyWhiteBalanceSample(temperature, tint);
+      });
     },
     [media, transform, applyWhiteBalanceSample],
   );
@@ -572,6 +632,7 @@ export const GradingViewport: React.FC<GradingViewportProps> = ({
         }}
       >
         <canvas
+          key={preferredBackend}
           ref={canvasRef}
           style={{ width: displayBox.width, height: displayBox.height }}
           className="block rounded-[2px]"
@@ -702,9 +763,33 @@ export const GradingViewport: React.FC<GradingViewportProps> = ({
             点击画面中的中性灰/白色区域校准白平衡
           </span>
         )}
-        {media?.metadata.colorSpace === 'display-p3' && (
+        {capabilities.backend === 'webgpu' && media && (
+          <span className="rounded-full border border-sky-400/30 bg-sky-500/15 px-2 py-0.5 font-mono text-[10px] font-medium text-sky-300 backdrop-blur">
+            WebGPU
+          </span>
+        )}
+        {effectiveInputSpace === 'display-p3' && media && (
           <span className="rounded-full border border-emerald-400/30 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-300 backdrop-blur">
             Display P3
+          </span>
+        )}
+        {effectiveInputSpace === 'adobe-rgb' && media && (
+          <span className="rounded-full border border-violet-400/30 bg-violet-500/15 px-2 py-0.5 text-[10px] font-medium text-violet-300 backdrop-blur">
+            Adobe RGB
+          </span>
+        )}
+        {softProof !== 'off' && media && (
+          <span
+            className="rounded-full border border-fuchsia-400/35 bg-fuchsia-500/15 px-2 py-0.5 text-[10px] font-medium text-fuchsia-200 backdrop-blur"
+            data-testid="badge-soft-proof"
+          >
+            软打样: {softProof === 'display-p3' ? 'Display P3' : softProof === 'adobe-rgb' ? 'Adobe RGB' : 'sRGB'}
+            {showGamutWarning ? ' · 超色域警告' : ''}
+          </span>
+        )}
+        {media?.metadata.format === 'raw' && (
+          <span className="rounded-full border border-amber-400/30 bg-amber-500/15 px-2 py-0.5 font-mono text-[10px] font-medium text-amber-200 backdrop-blur">
+            RAW (LibRaw WASM)
           </span>
         )}
         {media?.metadata.hasHdrGainMap && (
@@ -824,9 +909,11 @@ export const GradingViewport: React.FC<GradingViewportProps> = ({
 
       {/* Loading overlay */}
       {isLoadingMedia && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/70 backdrop-blur-sm">
+        <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-black/75 px-6 text-center backdrop-blur-sm">
           <div className="h-8 w-8 animate-spin rounded-full border-2 border-amber-400 border-t-transparent" />
-          <p className="mt-3 text-xs text-zinc-300">正在本地解码图像与色彩信息...</p>
+          <p className="mt-3 text-xs text-zinc-200">
+            {loadProgressText || '正在本地解码图像与色彩信息...'}
+          </p>
         </div>
       )}
     </div>

@@ -1,6 +1,7 @@
 import { GradingAdjustments, TransformAdjustments } from '../cgp/types';
 import { ParsedCubeLut } from '../color/cubeLut';
 import { computeTransformedDimensions } from '../color/colorMath';
+import { WorkingColorSpace } from './RenderBackend';
 import { WebGL2Backend } from './webgl2/WebGL2Backend';
 
 export interface ThumbnailRenderJob {
@@ -18,7 +19,12 @@ export class ThumbnailQueue {
   private backend: WebGL2Backend | null = null;
   private generation = 0;
 
-  setSource(source: TexImageSource | ImageData, width: number, height: number): void {
+  setSource(
+    source: TexImageSource | ImageData,
+    width: number,
+    height: number,
+    colorSpace: WorkingColorSpace = 'srgb',
+  ): void {
     this.generation++;
     if (!this.canvas) {
       this.canvas = document.createElement('canvas');
@@ -26,7 +32,7 @@ export class ThumbnailQueue {
       this.canvas.height = 160;
       this.backend = new WebGL2Backend(this.canvas);
     }
-    this.backend?.setSourceImage(source, width, height, 'srgb');
+    this.backend?.setSourceImage(source, width, height, colorSpace);
   }
 
   async renderRecommendations(

@@ -27,7 +27,14 @@ import { BUILT_IN_STYLE_PRESETS } from '../core/cgp/presets';
 import { decodeRecipeFromHash } from '../core/cgp/shareCodec';
 import { ParsedCubeLut } from '../core/color/cubeLut';
 import { computeTransformedDimensions, fitCropToAspectRatio } from '../core/color/colorMath';
-import { CompareMode, EngineCapabilities, HistogramData } from '../core/engine/RenderBackend';
+import {
+  CompareMode,
+  EngineCapabilities,
+  HistogramData,
+  PreferredRenderBackend,
+  SoftProofMode,
+  WorkingColorSpace,
+} from '../core/engine/RenderBackend';
 import { probeEngineCapabilities } from '../core/engine/webgl2/WebGL2Backend';
 import { DecodedMedia, decodeImageFile, releaseDecodedMedia } from '../core/media/decoder';
 import {
@@ -93,11 +100,19 @@ function makeHistoryEntry(
 export interface StudioState {
   // Runtime & Media
   capabilities: EngineCapabilities;
+  preferredBackend: PreferredRenderBackend;
+  backendFallbackReason: string | null;
   media: DecodedMedia | null;
   isLoadingMedia: boolean;
+  loadProgressText: string | null;
   loadError: string | null;
   contextLost: boolean;
   restoredFromDraft: boolean;
+
+  // Color Management & Soft Proofing (Phase 2)
+  inputColorSpaceOverride: WorkingColorSpace | null;
+  softProof: SoftProofMode;
+  showGamutWarning: boolean;
 
   // Grading & Geometry
   adjustments: GradingAdjustments;
@@ -200,6 +215,11 @@ export interface StudioState {
   setZoomPan: (zoom: number, panX: number, panY: number) => void;
   resetZoomPan: () => void;
   setContextLost: (lost: boolean) => void;
+  setPreferredBackend: (pref: PreferredRenderBackend) => void;
+  setActiveBackendCapabilities: (caps: EngineCapabilities, fallbackReason?: string | null) => void;
+  setInputColorSpaceOverride: (cs: WorkingColorSpace | null) => void;
+  setSoftProof: (mode: SoftProofMode) => void;
+  toggleGamutWarning: () => void;
 
   // Local Presets & Projects
   refreshStorageLists: () => Promise<void>;
@@ -234,11 +254,18 @@ function scheduleDraftSave(get: () => StudioState): void {
 
 export const useStudioStore = create<StudioState>((set, get) => ({
   capabilities: probeEngineCapabilities(),
+  preferredBackend: 'auto',
+  backendFallbackReason: null,
   media: null,
   isLoadingMedia: false,
+  loadProgressText: null,
   loadError: null,
   contextLost: false,
   restoredFromDraft: false,
+
+  inputColorSpaceOverride: null,
+  softProof: 'off',
+  showGamutWarning: false,
 
   adjustments: createDefaultAdjustments(),
   transform: createDefaultTransform(),
@@ -286,11 +313,12 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     const draft = await loadActiveDraft();
     if (draft && draft.blob) {
       try {
-        set({ isLoadingMedia: true, loadError: null });
+        set({ isLoadingMedia: true, loadProgressText: '正在恢复上次编辑草稿...', loadError: null });
         const decoded = await decodeImageFile(
           draft.blob,
           draft.fileName,
           get().capabilities.recommendedProxyMaxEdge,
+          (stage) => set({ loadProgressText: stage }),
         );
         const restoredAdj = shared ? shared.adjustments : cloneAdjustments(draft.adjustments);
         const restoredTransform = cloneTransform(draft.transform);
@@ -299,12 +327,14 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         set({
           media: decoded,
           isLoadingMedia: false,
+          loadProgressText: null,
           adjustments: restoredAdj,
           transform: restoredTransform,
           activeLut: lut,
           cgpDocument: draft.cgpDocument,
           activeRecommendationId: shared ? null : draft.activeRecommendationId,
           activeBuiltInPresetId: null,
+          inputColorSpaceOverride: null,
           recommendationThumbs: {},
           restoredFromDraft: true,
           history: [makeHistoryEntry('恢复上次编辑', restoredAdj, restoredTransform)],
@@ -318,7 +348,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         }
         return;
       } catch {
-        set({ isLoadingMedia: false });
+        set({ isLoadingMedia: false, loadProgressText: null });
       }
     }
 
@@ -337,12 +367,13 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   },
 
   importFile: async (file: File) => {
-    set({ isLoadingMedia: true, loadError: null });
+    set({ isLoadingMedia: true, loadProgressText: `正在读取 ${file.name}...`, loadError: null });
     try {
       const decoded = await decodeImageFile(
         file,
         file.name,
         get().capabilities.recommendedProxyMaxEdge,
+        (stage) => set({ loadProgressText: stage }),
       );
       const prev = get().media;
       const hadNoMedia = !prev;
@@ -354,6 +385,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       set({
         media: decoded,
         isLoadingMedia: false,
+        loadProgressText: null,
         loadError: null,
         adjustments: nextAdj,
         transform: freshTransform,
@@ -364,6 +396,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         activeBuiltInPresetId: nextPresetId,
         compareRecommendationId: null,
         compareMode: 'none',
+        inputColorSpaceOverride: null,
         recommendationThumbs: {},
         parseWarnings: [],
         zoom: 1,
@@ -377,13 +410,19 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
       releaseDecodedMedia(prev);
       scheduleDraftSave(get);
+      const decodeBadge =
+        decoded.decodePath === 'libraw-wasm'
+          ? ' · LibRaw WASM 真实去马赛克'
+          : decoded.decodePath === 'libheif-wasm'
+            ? ' · libheif WASM'
+            : '';
       get().pushToast(
         'success',
-        `已加载 ${file.name}（${decoded.originalWidth}×${decoded.originalHeight} · ${decoded.metadata.colorSpace.toUpperCase()}）`,
+        `已加载 ${file.name}（${decoded.originalWidth}×${decoded.originalHeight} · ${decoded.metadata.colorSpace.toUpperCase()}${decodeBadge}）`,
       );
     } catch (err) {
       const message = err instanceof Error ? err.message : '导入照片失败';
-      set({ isLoadingMedia: false, loadError: message });
+      set({ isLoadingMedia: false, loadProgressText: null, loadError: message });
       get().pushToast('error', message);
     }
   },
@@ -857,6 +896,29 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     }),
   resetZoomPan: () => set({ zoom: 1, panX: 0, panY: 0 }),
   setContextLost: (lost) => set({ contextLost: lost }),
+  setPreferredBackend: (pref) => {
+    set({ preferredBackend: pref, backendFallbackReason: null });
+    get().pushToast(
+      'info',
+      pref === 'webgpu'
+        ? '正在切换至 WebGPU 渲染后端...'
+        : pref === 'webgl2'
+          ? '已切换至 WebGL 2.0 渲染后端'
+          : '已切换为自动选择（WebGPU 优先，自动回退 WebGL 2.0）',
+    );
+  },
+  setActiveBackendCapabilities: (caps, fallbackReason = null) =>
+    set({ capabilities: caps, backendFallbackReason: fallbackReason }),
+  setInputColorSpaceOverride: (cs) => set({ inputColorSpaceOverride: cs }),
+  setSoftProof: (mode) =>
+    set((s) => ({
+      softProof: mode,
+      showGamutWarning: mode === 'off' ? false : s.showGamutWarning,
+    })),
+  toggleGamutWarning: () =>
+    set((s) => ({
+      showGamutWarning: s.softProof === 'off' ? false : !s.showGamutWarning,
+    })),
 
   refreshStorageLists: async () => {
     const [presets, projects] = await Promise.all([listLocalPresets(), listProjects()]);
@@ -922,12 +984,13 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       get().pushToast('error', '该项目缺少原图数据，无法恢复');
       return;
     }
-    set({ isLoadingMedia: true, loadError: null });
+    set({ isLoadingMedia: true, loadProgressText: `正在恢复项目 ${project.name}...`, loadError: null });
     try {
       const decoded = await decodeImageFile(
         project.blob,
         project.fileName,
         get().capabilities.recommendedProxyMaxEdge,
+        (stage) => set({ loadProgressText: stage }),
       );
       const prev = get().media;
       const adj = cloneAdjustments(project.adjustments);
@@ -937,12 +1000,14 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       set({
         media: decoded,
         isLoadingMedia: false,
+        loadProgressText: null,
         adjustments: adj,
         transform: tr,
         activeLut: lut,
         cgpDocument: project.cgpDocument,
         activeRecommendationId: project.activeRecommendationId,
         activeBuiltInPresetId: null,
+        inputColorSpaceOverride: null,
         recommendationThumbs: {},
         activeModal: 'none',
         history: [makeHistoryEntry(`打开项目：${project.name}`, adj, tr)],
@@ -953,7 +1018,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       get().pushToast('success', `已恢复项目：${project.name}`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : '恢复项目失败';
-      set({ isLoadingMedia: false, loadError: msg });
+      set({ isLoadingMedia: false, loadProgressText: null, loadError: msg });
       get().pushToast('error', msg);
     }
   },

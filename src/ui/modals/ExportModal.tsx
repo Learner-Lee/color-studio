@@ -1,7 +1,9 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { CheckCircle2, Download, Share2, ShieldCheck, X, XCircle } from 'lucide-react';
 import { computeTransformedDimensions } from '../../core/color/colorMath';
+import { WorkingColorSpace } from '../../core/engine/RenderBackend';
 import {
+  ExportBitDepth,
   ExportCancelledError,
   ExportFormat,
   exportGradedImageTiled,
@@ -17,8 +19,19 @@ const SIZE_OPTIONS: Array<{ label: string; maxEdge: number | null }> = [
   { label: '社交分享 (1280px)', maxEdge: 1280 },
 ];
 
+type OutputColorChoice = 'auto' | WorkingColorSpace;
+
+const COLOR_SPACE_OPTIONS: Array<{ id: OutputColorChoice; label: string }> = [
+  { id: 'auto', label: '保持原图' },
+  { id: 'srgb', label: 'sRGB' },
+  { id: 'display-p3', label: 'Display P3' },
+  { id: 'adobe-rgb', label: 'Adobe RGB' },
+];
+
 export const ExportModal: React.FC = () => {
   const [format, setFormat] = useState<ExportFormat>('image/jpeg');
+  const [bitDepth, setBitDepth] = useState<ExportBitDepth>(8);
+  const [outputColorChoice, setOutputColorChoice] = useState<OutputColorChoice>('auto');
   const [quality, setQuality] = useState(94);
   const [maxEdge, setMaxEdge] = useState<number | null>(null);
   const [preserveIcc, setPreserveIcc] = useState(true);
@@ -33,11 +46,24 @@ export const ExportModal: React.FC = () => {
   const abortRef = useRef<AbortController | null>(null);
 
   const media = useStudioStore((s) => s.media);
+  const capabilities = useStudioStore((s) => s.capabilities);
+  const inputColorSpaceOverride = useStudioStore((s) => s.inputColorSpaceOverride);
   const adjustments = useStudioStore((s) => s.adjustments);
   const transform = useStudioStore((s) => s.transform);
   const activeLut = useStudioStore((s) => s.activeLut);
   const setActiveModal = useStudioStore((s) => s.setActiveModal);
   const pushToast = useStudioStore((s) => s.pushToast);
+
+  const effectiveSourceSpace: WorkingColorSpace = useMemo(() => {
+    if (inputColorSpaceOverride) return inputColorSpaceOverride;
+    const cs = media?.metadata.colorSpace;
+    if (cs === 'display-p3') return 'display-p3';
+    if (cs === 'adobe-rgb') return 'adobe-rgb';
+    return 'srgb';
+  }, [inputColorSpaceOverride, media]);
+
+  const effectiveOutputSpace: WorkingColorSpace =
+    outputColorChoice === 'auto' ? effectiveSourceSpace : outputColorChoice;
 
   const targetDims = useMemo(() => {
     if (!media) return { width: 0, height: 0 };
@@ -64,14 +90,20 @@ export const ExportModal: React.FC = () => {
     abortRef.current = controller;
 
     try {
+      const effectiveMeta = inputColorSpaceOverride
+        ? { ...media.metadata, colorSpace: inputColorSpaceOverride }
+        : media.metadata;
+
       const res = await exportGradedImageTiled(
         media.originalCanvas,
         adjustments,
         transform,
         activeLut,
-        media.metadata,
+        effectiveMeta,
         {
           format,
+          bitDepth: format === 'image/png' ? bitDepth : 8,
+          outputColorSpace: effectiveOutputSpace,
           quality: quality / 100,
           maxEdge,
           preserveExif,
@@ -85,7 +117,10 @@ export const ExportModal: React.FC = () => {
         },
       );
       setResult(res);
-      pushToast('success', `导出渲染完成（${res.width}×${res.height}，${(res.blob.size / 1024).toFixed(0)} KB）`);
+      pushToast(
+        'success',
+        `导出完成（${res.width}×${res.height} · ${res.bitDepth}-bit · ${res.outputColorSpace.toUpperCase()} · ${(res.blob.size / 1024).toFixed(0)} KB）`,
+      );
     } catch (err) {
       if (err instanceof ExportCancelledError) {
         pushToast('info', '已取消导出任务');
@@ -114,7 +149,7 @@ export const ExportModal: React.FC = () => {
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-md overflow-hidden rounded-t-2xl border border-white/15 bg-[#12141a] shadow-2xl sm:rounded-2xl"
+        className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-t-2xl border border-white/15 bg-[#12141a] shadow-2xl sm:rounded-2xl"
       >
         <div className="flex items-center justify-between border-b border-white/10 px-4 py-3">
           <div>
@@ -143,7 +178,7 @@ export const ExportModal: React.FC = () => {
               {(
                 [
                   ['image/jpeg', 'JPEG', '通用 / 含 EXIF'],
-                  ['image/png', 'PNG', '无损画质'],
+                  ['image/png', 'PNG', '无损 / 16-bit'],
                   ['image/webp', 'WebP', '体积小'],
                 ] as const
               ).map(([val, label, sub]) => (
@@ -169,6 +204,47 @@ export const ExportModal: React.FC = () => {
             </div>
           </div>
 
+          {/* 8-bit vs 16-bit PNG selector */}
+          {format === 'image/png' && (
+            <div>
+              <label className="mb-1.5 block text-xs font-medium text-zinc-300">PNG 位深精度</label>
+              <div className="grid grid-cols-2 gap-2">
+                {(
+                  [
+                    [8, '8-bit 标准 PNG', '通用兼容 · 体积适中'],
+                    [16, '16-bit 高位深 PNG', 'GPU 浮点无损 · 适合二次调色'],
+                  ] as const
+                ).map(([depth, label, sub]) => (
+                  <button
+                    key={depth}
+                    type="button"
+                    disabled={exporting}
+                    onClick={() => {
+                      setBitDepth(depth);
+                      setResult(null);
+                    }}
+                    className={`rounded-xl border p-2 text-left transition-colors ${
+                      bitDepth === depth
+                        ? 'border-amber-400 bg-amber-500/15 text-amber-200'
+                        : 'border-white/10 bg-white/[0.03] text-zinc-300 hover:bg-white/[0.07]'
+                    }`}
+                    data-testid={`export-bitdepth-${depth}`}
+                  >
+                    <div className="text-xs font-semibold">{label}</div>
+                    <div className="text-[10px] text-zinc-400">{sub}</div>
+                  </button>
+                ))}
+              </div>
+              {bitDepth === 16 && (
+                <p className="mt-1.5 text-[10px] leading-relaxed text-zinc-400">
+                  {capabilities.halfFloatColorBuffer
+                    ? '通过 GPU RGBA32F 浮点直出编码为真 16-bit/通道 RGB PNG（48-bit），保留平滑暗部渐变；文件体积约为 8-bit PNG 的 2–3 倍。'
+                    : '当前 GPU 浮点帧缓冲受限，将从高精度管线映射至 16-bit PNG 容器导出。'}
+                </p>
+              )}
+            </div>
+          )}
+
           {/* Quality Slider */}
           {format !== 'image/png' && (
             <div>
@@ -191,6 +267,37 @@ export const ExportModal: React.FC = () => {
               />
             </div>
           )}
+
+          {/* Output Color Space Selector */}
+          <div>
+            <div className="mb-1.5 flex items-center justify-between text-xs">
+              <span className="font-medium text-zinc-300">输出色彩空间</span>
+              <span className="font-mono text-[10px] text-zinc-400 uppercase">
+                当前：{effectiveOutputSpace}
+              </span>
+            </div>
+            <div className="grid grid-cols-4 gap-1.5">
+              {COLOR_SPACE_OPTIONS.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  disabled={exporting}
+                  onClick={() => {
+                    setOutputColorChoice(opt.id);
+                    setResult(null);
+                  }}
+                  className={`rounded-lg border px-1.5 py-1.5 text-[11px] font-medium transition-colors ${
+                    outputColorChoice === opt.id
+                      ? 'border-amber-400 bg-amber-500/15 text-amber-200'
+                      : 'border-white/10 bg-white/[0.03] text-zinc-300 hover:bg-white/[0.07]'
+                  }`}
+                  data-testid={`export-cs-${opt.id}`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
 
           {/* Resolution Selector */}
           <div>
@@ -301,7 +408,8 @@ export const ExportModal: React.FC = () => {
               <div className="flex items-center gap-2 text-xs font-semibold text-emerald-300">
                 <CheckCircle2 className="h-4 w-4" />
                 <span>
-                  已完成渲染 · {result.width}×{result.height} · {(result.blob.size / 1024).toFixed(0)} KB
+                  已完成渲染 · {result.width}×{result.height} · {result.bitDepth}-bit ·{' '}
+                  {result.outputColorSpace.toUpperCase()} · {(result.blob.size / 1024).toFixed(0)} KB
                 </span>
               </div>
               <p className="text-[11px] text-emerald-200/80">

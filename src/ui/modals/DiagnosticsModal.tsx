@@ -1,11 +1,17 @@
 import React from 'react';
-import { Cpu, ShieldCheck, Info, X } from 'lucide-react';
+import { Cpu, ShieldCheck, Info, X, Palette } from 'lucide-react';
+import { PreferredRenderBackend, WorkingColorSpace } from '../../core/engine/RenderBackend';
 import { useStudioStore } from '../../store/useStudioStore';
 
 export const DiagnosticsModal: React.FC = () => {
   const capabilities = useStudioStore((s) => s.capabilities);
+  const preferredBackend = useStudioStore((s) => s.preferredBackend);
+  const backendFallbackReason = useStudioStore((s) => s.backendFallbackReason);
+  const inputColorSpaceOverride = useStudioStore((s) => s.inputColorSpaceOverride);
   const media = useStudioStore((s) => s.media);
   const setActiveModal = useStudioStore((s) => s.setActiveModal);
+  const setPreferredBackend = useStudioStore((s) => s.setPreferredBackend);
+  const setInputColorSpaceOverride = useStudioStore((s) => s.setInputColorSpaceOverride);
 
   const meta = media?.metadata;
 
@@ -22,7 +28,7 @@ export const DiagnosticsModal: React.FC = () => {
         <div className="mb-3 flex items-center justify-between border-b border-white/10 pb-3">
           <div className="flex items-center gap-2">
             <Cpu className="h-4 w-4 text-amber-400" />
-            <h2 className="text-sm font-semibold text-white">设备能力、色彩空间与隐私诊断</h2>
+            <h2 className="text-sm font-semibold text-white">设备能力、色彩管理与隐私诊断</h2>
           </div>
           <button
             type="button"
@@ -34,35 +40,104 @@ export const DiagnosticsModal: React.FC = () => {
         </div>
 
         <div className="space-y-3 text-xs">
-          {/* GPU Capabilities */}
-          <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3 space-y-1">
-            <div className="font-semibold text-zinc-200 mb-1.5">本地 GPU 渲染引擎</div>
-            <div className="flex justify-between text-zinc-400">
-              <span>活动后端</span>
-              <span className="font-mono text-amber-300 uppercase">{capabilities.backend} (RGBA32F LUT)</span>
+          {/* GPU Capabilities & Backend Selector */}
+          <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3 space-y-2">
+            <div className="font-semibold text-zinc-200">本地 GPU 渲染引擎（渐进增强）</div>
+
+            <div className="grid grid-cols-3 gap-1.5">
+              {(
+                [
+                  ['auto', '自动 (WebGPU 优先)'],
+                  ['webgpu', '强制 WebGPU'],
+                  ['webgl2', 'WebGL 2.0'],
+                ] as Array<[PreferredRenderBackend, string]>
+              ).map(([pref, label]) => (
+                <button
+                  key={pref}
+                  type="button"
+                  onClick={() => setPreferredBackend(pref)}
+                  className={`rounded-lg border px-2 py-1.5 text-[11px] font-medium transition-colors ${
+                    preferredBackend === pref
+                      ? 'border-amber-400 bg-amber-500/15 text-amber-200'
+                      : 'border-white/10 bg-white/[0.03] text-zinc-400 hover:text-zinc-200'
+                  }`}
+                  data-testid={`backend-pref-${pref}`}
+                >
+                  {label}
+                </button>
+              ))}
             </div>
-            <div className="flex justify-between text-zinc-400">
-              <span>GPU 渲染器</span>
-              <span className="max-w-[60%] truncate font-mono text-zinc-200">{capabilities.rendererName}</span>
+
+            {backendFallbackReason && (
+              <div className="rounded-lg bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-200">
+                {backendFallbackReason}
+              </div>
+            )}
+
+            <div className="space-y-1 pt-1">
+              <div className="flex justify-between text-zinc-400">
+                <span>当前活动后端</span>
+                <span className="font-mono text-amber-300 uppercase" data-testid="diag-active-backend">
+                  {capabilities.backend} ({capabilities.halfFloatColorBuffer ? 'Float FBO' : '8-bit'})
+                </span>
+              </div>
+              <div className="flex justify-between text-zinc-400">
+                <span>GPU 渲染器</span>
+                <span className="max-w-[60%] truncate font-mono text-zinc-200">{capabilities.rendererName}</span>
+              </div>
+              <div className="flex justify-between text-zinc-400">
+                <span>最大纹理尺寸</span>
+                <span className="font-mono text-zinc-200">{capabilities.maxTextureSize} px</span>
+              </div>
+              <div className="flex justify-between text-zinc-400">
+                <span>Display P3 广色域画布</span>
+                <span className="font-mono text-zinc-200">{capabilities.displayP3Canvas ? '支持' : '回退 sRGB'}</span>
+              </div>
+              <div className="flex justify-between text-zinc-400">
+                <span>WebGPU 硬件接口</span>
+                <span className="font-mono text-zinc-200">{capabilities.webgpuAvailable ? '浏览器已暴露' : '未启用'}</span>
+              </div>
+              <div className="flex justify-between text-zinc-400">
+                <span>导出分块尺寸 / 代理上限</span>
+                <span className="font-mono text-zinc-200">
+                  {capabilities.recommendedTileSize}px / {capabilities.recommendedProxyMaxEdge}px
+                </span>
+              </div>
             </div>
-            <div className="flex justify-between text-zinc-400">
-              <span>最大纹理尺寸</span>
-              <span className="font-mono text-zinc-200">{capabilities.maxTextureSize} px</span>
+          </div>
+
+          {/* Working Input Color Space Override */}
+          <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3 space-y-2">
+            <div className="flex items-center gap-1.5 font-semibold text-zinc-200">
+              <Palette className="h-3.5 w-3.5 text-violet-400" />
+              <span>输入工作色域解析（支持 Adobe RGB / Display P3）</span>
             </div>
-            <div className="flex justify-between text-zinc-400">
-              <span>Display P3 广色域画布</span>
-              <span className="font-mono text-zinc-200">{capabilities.displayP3Canvas ? '支持' : '回退 sRGB'}</span>
+            <div className="grid grid-cols-4 gap-1.5">
+              {(
+                [
+                  [null, '自动检测'],
+                  ['srgb', 'sRGB'],
+                  ['display-p3', 'Display P3'],
+                  ['adobe-rgb', 'Adobe RGB'],
+                ] as Array<[WorkingColorSpace | null, string]>
+              ).map(([val, label]) => (
+                <button
+                  key={val ?? 'auto'}
+                  type="button"
+                  onClick={() => setInputColorSpaceOverride(val)}
+                  className={`rounded-lg border px-1.5 py-1.5 text-[11px] font-medium transition-colors ${
+                    inputColorSpaceOverride === val
+                      ? 'border-violet-400 bg-violet-500/15 text-violet-200'
+                      : 'border-white/10 bg-white/[0.03] text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
             </div>
-            <div className="flex justify-between text-zinc-400">
-              <span>WebGPU（Phase 2 渐进增强）</span>
-              <span className="font-mono text-zinc-200">{capabilities.webgpuAvailable ? '浏览器已暴露' : '未启用'}</span>
-            </div>
-            <div className="flex justify-between text-zinc-400">
-              <span>导出分块尺寸 / 代理上限</span>
-              <span className="font-mono text-zinc-200">
-                {capabilities.recommendedTileSize}px / {capabilities.recommendedProxyMaxEdge}px
-              </span>
-            </div>
+            <p className="text-[10px] leading-relaxed text-zinc-400">
+              自动依据 EXIF / ICC 解析输入色域并转入线性光工作空间；若遇到未内嵌 ICC 标签的 Adobe RGB 相机直出照片，可在此手动指定。
+            </p>
           </div>
 
           {/* Current Media Metadata */}
@@ -74,7 +149,7 @@ export const DiagnosticsModal: React.FC = () => {
                 <span className="max-w-[65%] truncate font-mono text-zinc-200">{meta.fileName}</span>
               </div>
               <div className="flex justify-between text-zinc-400">
-                <span>原始分辨率 / 格式</span>
+                <span>原始分辨率 / 解码路径</span>
                 <span className="font-mono text-zinc-200">
                   {meta.width} × {meta.height} · {meta.format.toUpperCase()} ({media?.decodePath})
                 </span>
@@ -127,7 +202,7 @@ export const DiagnosticsModal: React.FC = () => {
               <span>纯前端本地隐私承诺</span>
             </div>
             <p className="text-[11px] leading-relaxed">
-              所有图像解码、GPU 调色、3D LUT 运算、直方图、分块导出与 IndexedDB 存储均在您的设备浏览器本地完成。本应用不设业务后端、不上传您的照片、不接入追踪统计，且支持 PWA 离线运行。
+              所有图像解码（含 LibRaw WASM RAW 解码）、GPU 调色、3D LUT 运算、直方图、分块导出与 IndexedDB 存储均在您的设备浏览器本地完成。本应用不设业务后端、不上传您的照片、不接入追踪统计，且支持 PWA 离线运行。
             </p>
           </div>
         </div>
