@@ -1,4 +1,4 @@
-# Color Grading Protocol (CGP) v1.2.0 规范文档
+# Color Grading Protocol (CGP) v2.0.0 规范文档
 
 **Color Grading Protocol (CGP)** 是 AI Color Grading Studio 的版本化开放 JSON 调色协议，用于解耦多模态 AI 模型（Gemini / ChatGPT / Claude 等）与本地 GPU 照片/视频调色引擎。
 
@@ -8,13 +8,13 @@
 
 ## 1. 协议元信息与兼容性规则
 
-- `schema_version`: `"1.2.0"`（语义化版本，100% 向后兼容 `"1.0.0"` 与 `"1.1.0"` 文档）
-- `pipeline_version`: `"3.0"`（Phase 3 照片与视频统一管线 + 相机 Log/HDR IDT + 多 Pass 空间卷积）
-- `capability_profile`: `"phase3-photo-video-v3"`（严格对应引擎当前 100% 实装的参数集）
+- `schema_version`: `"2.0.0"`（语义化版本，100% 零告警向后兼容 `"1.0.0"` / `"1.1.0"` / `"1.2.0"` 文档）
+- `pipeline_version`: `"4.0"`（LUMA Stage L1 光学影调管线 + 真 Display P3 端到端广色域 + 相机 Log/HDR IDT + 多 Pass 空间卷积）
+- `capability_profile`: `"luma-v4-optical"`（严格对应引擎当前 100% 实装的参数集）
 - **稀疏增量原则（Sparse Delta Encoding）**：外部 AI 仅需输出非默认值的字段；任何缺失字段由引擎自动填充默认值，大幅减少 Token 与截断风险。
 - **两阶段安全容错解析（Zero `eval`）**：
   1. 文本提取与修复：自动剥离 Markdown 代码块围栏与前后说明文字、修复尾逗号、`//` 注释、正号前缀（`+0.2`）与智能引号；严禁执行任意代码。
-  2. 归一化与校验：支持常见 LLM 别名映射（如 `exposure -> exposure_ev`、`black_point -> blacks`、`cyan -> aqua`、`luminance -> lightness`、`curves.master -> curves.rgb`、`sharpen -> sharpness`、`de_haze -> dehaze`、`noise_reduction / nr -> denoise`、`log_profile / slog3 / applelog / hdr10 -> input_profile`），越界数值自动 Clamp 至合法区间，曲线控制点自动按 `x` 排序并归一化至 `[0, 1]`，未知实验字段安全跳过并向用户透明提示。
+  2. 归一化与校验：支持常见 LLM 别名映射（如 `presets -> recommendations`、`exposure -> exposure_ev`、`black_point -> blacks`、`highlight_rolloff / filmic_rolloff -> tone.filmic_shoulder`、`shadow_depth -> tone.shadow_toe`、`light.local_contrast -> tone.local_contrast`、`halation -> details.bloom`、`soften_oversharpen / anti_sharpen -> details.anti_oversharpen`、`color_nr / chroma_denoise -> details.color_denoise`、`luminance_nr / noise_reduction / nr -> details.denoise`、`cyan -> aqua`、`luminance -> lightness`、`curves.master -> curves.rgb`、`sharpen -> sharpness`、`de_haze -> dehaze`、`log_profile / slog3 / applelog / hdr10 -> input_profile`），越界数值自动 Clamp 至合法区间，曲线控制点自动按 `x` 排序并归一化至 `[0, 1]`，未知实验字段安全跳过并向用户透明提示。
 
 ---
 
@@ -32,6 +32,9 @@
 | | `blacks` | 无 | `-100 .. +100` | `0` | 暗部趾部黑场端点调节 |
 | | `brilliance` | 无 | `-100 .. +100` | `0` | 智能中暗部通透度与亮部保护平衡 |
 | | `fade` | 无 | `0 .. 100` | `0` | 胶片哑光黑位抬升（最大抬升 22% 黑位） |
+| **`tone` (LUMA L1)** | `filmic_shoulder` | 无 | `0 .. 100` | `0` | 线性空间高光肩部柔顺滚降（拐点 `0.42`，渐近低于 `1.0`）+ 强高光自然退饱和，保留 18% 中灰与肤色不变 |
+| | `shadow_toe` | 无 | `0 .. 100` | `0` | 暗部趾部扎实黑位重塑（锚定 `0` 与 `>=0.45` 中灰，消除 iPhone Smart HDR 暗部发灰平坦感） |
+| | `local_contrast` | 无 | `-100 .. +100` | `0` | 宽半径低频局部对比度（立体光影层次塑造，区别于 Clarity 中频锐化） |
 | **`color`** | `temperature` | 无 | `-100 .. +100` | `0` | 相对色温（负冷蓝 / 正暖黄，亮度归一化线性平衡） |
 | | `tint` | 无 | `-100 .. +100` | `0` | 相对色调（负偏绿 / 正偏洋红，承接白平衡吸管） |
 | | `vibrance` | 无 | `-100 .. +100` | `0` | OKLab 感知空间低饱和度优先增强 + 肤色保护 |
@@ -44,7 +47,10 @@
 | | `clarity` | 无 | `-100 .. +100` | `0` | 多 Pass 中频局部对比度增强（双尺度高斯频段分离 + 中灰加权） |
 | | `texture` | 无 | `-100 .. +100` | `0` | 多 Pass 高频细节质感增强/柔化（独立于轮廓光晕） |
 | | `dehaze` | 无 | `-100 .. +100` | `0` | 5×5 局部暗通道先验去雾（正值去除大气灰雾，负值营造柔焦雾感） |
-| | `denoise` | 无 | `0 .. 100` | `0` | 5×5 空间-色域联合保边双边滤波降噪（Bilateral Denoise） |
+| | `denoise` | 无 | `0 .. 100` | `0` | 5×5 空间-色域联合保边双边滤波降噪（亮度 + 色度） |
+| | `color_denoise` | 无 | `0 .. 100` | `0` | 色度独立保边降噪（仅平滑高 ISO 紫绿杂色，保持亮度纹理与皮肤毛孔完整） |
+| | `anti_oversharpen` | 无 | `0 .. 100` | `0` | 边缘感知高频振铃衰减（专门消除手机计算摄影强锐化产生的白边/黑边硬光晕） |
+| | `bloom` | 无 | `0 .. 100` | `0` | 多 Pass 可分离亮部光学柔焦辉光（模拟 Pro-Mist 滤镜与镜头光学晕染） |
 | | `vignette` | `-100 .. +100` | `-100 .. +100` | `0` | 归一化画幅椭圆暗角（负暗 / 正亮） |
 | | `grain` / `grain_size` | 无 | `0 .. 100` | `0` / `35` | 分辨率无关双八度中灰加权胶片颗粒 |
 | **`lut`** | `id`, `name`, `strength`, `input_space` | `%` | `strength: 0..100` | `null` | 3D `.cube` LUT（6-Simplex 四面体插值，sRGB/Rec.709 域） |
@@ -58,13 +64,13 @@
 ```json
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Color Grading Protocol (CGP) v1.2.0",
+  "title": "Color Grading Protocol (CGP) v2.0.0",
   "type": "object",
   "required": ["schema_version", "recommendations"],
   "properties": {
-    "schema_version": { "type": "string", "const": "1.2.0" },
-    "pipeline_version": { "type": "string", "default": "3.0" },
-    "capability_profile": { "type": "string", "default": "phase3-photo-video-v3" },
+    "schema_version": { "type": "string", "const": "2.0.0" },
+    "pipeline_version": { "type": "string", "default": "4.0" },
+    "capability_profile": { "type": "string", "default": "luma-v4-optical" },
     "analysis": {
       "type": "object",
       "properties": {

@@ -4,17 +4,17 @@
 
 ---
 
-## 1. 浏览器与设备兼容矩阵（Phase 3）
+## 1. 浏览器与设备兼容矩阵（Phase 1–4 + LUMA Stage L1）
 
 | 平台 / 浏览器 | GPU 调色引擎 | 照片 / RAW 解码路径 | 本地视频播放与导出路径 | 广色域与高位深导出 | 离线 PWA |
 | --- | --- | --- | --- | --- | --- |
-| **iPhone Safari (iOS 16.4+)** | WebGL 2.0 (Metal 加速)；新版自动启用 WebGPU | HEIC 原生解码；RAW/ProRAW 按需启动单线程 **LibRaw WASM** Worker | H.264 / HEVC 原生播放；优先 **WebCodecs + 纯 JS MP4 封装（无损音轨）**，旧系统回退 MediaRecorder | 预览支持 P3 & 软打样；照片支持 16-bit PNG & ICC；视频支持 Log/HDR→SDR | 支持添加至主屏幕独立运行 |
-| **iPadOS / macOS Safari** | WebGL 2.0 / WebGPU (Apple Metal) | HEIC 原生；RAW 走 LibRaw WASM Worker | H.264 / HEVC 原生播放 + WebCodecs MP4 无损音轨导出 | 支持 P3 / Adobe RGB 软打样与 16-bit PNG | 支持 |
-| **Android Chrome (113+)** | **WebGPU** 硬件优先，自动回退 WebGL 2.0 | HEIC 懒加载 `libheif` WASM；RAW 走 LibRaw WASM Worker | H.264 播放 + WebCodecs H.264 MP4 导出（无 COOP/COEP 依赖） | 支持 P3 画布、软打样与 16-bit PNG | 支持安装 PWA |
-| **桌面 Chrome / Edge (113+)** | **WebGPU** 硬件优先（自动过滤软件回退），自动回退 WebGL 2.0 | HEIC 懒加载 `libheif` WASM；RAW 走 LibRaw WASM Worker | H.264（及硬件支持时的 HEVC）播放 + WebCodecs 逐帧 MP4 导出 + 无损 AAC/Opus 音轨 | 支持 P3 / Adobe RGB 软打样、超色域警告与 16-bit PNG | 支持安装 PWA |
-| **桌面 Firefox** | WebGL 2.0（WebGPU 启用后自动生效） | HEIC 懒加载 `libheif` WASM；RAW 走 LibRaw WASM Worker | H.264 / WebM 播放；WebCodecs 不可用时自动切换至 MediaRecorder 降级录制 | 预览回退 sRGB；照片支持 16-bit PNG 与源 ICC | 基础离线缓存 |
+| **iPhone Safari (iOS 16.4+)** | WebGL 2.0 (Metal 加速)；新版自动启用 WebGPU | HEIC 原生解码 + **真 Display P3 画布解码/上传**；>12MP (24/48MP) 自动启用按需内存保护；RAW/ProRAW 按需启动单线程 **LibRaw WASM** Worker | H.264 / HEVC 原生播放；优先 **WebCodecs + 纯 JS MP4 封装（无损音轨）**，旧系统回退 MediaRecorder | 端到端 Display P3 + OKLab 8 步保色相软色域压缩；照片支持 16-bit PNG & ICC；视频支持 Log/HDR→SDR | 支持添加至主屏幕独立运行 |
+| **iPadOS / macOS Safari** | WebGL 2.0 / WebGPU (Apple Metal) | HEIC 原生 + 真 Display P3 画布解码；RAW 走 LibRaw WASM Worker | H.264 / HEVC 原生播放 + WebCodecs MP4 无损音轨导出 | 支持端到端 P3 / Adobe RGB 软打样与 16-bit PNG | 支持 |
+| **Android Chrome (113+)** | **WebGPU** 硬件优先，自动回退 WebGL 2.0 | HEIC 懒加载 `libheif` WASM；支持 Display P3 画布（广色域屏）；RAW 走 LibRaw WASM Worker | H.264 播放 + WebCodecs H.264 MP4 导出（无 COOP/COEP 依赖） | 支持 P3 画布、OKLab 软色域压缩、软打样与 16-bit PNG | 支持安装 PWA |
+| **桌面 Chrome / Edge (113+)** | **WebGPU** 硬件优先（自动过滤软件回退），自动回退 WebGL 2.0 | HEIC 懒加载 `libheif` WASM；支持 Display P3 画布解码/上传；RAW 走 LibRaw WASM Worker | H.264（及硬件支持时的 HEVC）播放 + WebCodecs 逐帧 MP4 导出 + 无损 AAC/Opus 音轨 | 支持端到端 P3 / Adobe RGB 软打样、超色域警告与 16-bit PNG | 支持安装 PWA |
+| **桌面 Firefox** | WebGL 2.0（WebGPU 启用后自动生效） | HEIC 懒加载 `libheif` WASM；RAW 走 LibRaw WASM Worker | H.264 / WebM 播放；WebCodecs 不可用时自动切换至 MediaRecorder 降级录制 | Canvas 2D P3 受限时自动回退 sRGB 并在诊断面板诚实标注；照片支持 16-bit PNG 与源 ICC | 基础离线缓存 |
 
-> **说明**：自动化测试已覆盖 Chromium 桌面与移动触控视口（iPhone 14 Pro 尺寸），并在真实 Apple Silicon Metal-3 硬件上验证了 WebGPU vs WebGL 2.0 单 Pass、多 Pass 空间滤镜及全部 7 种 Log/HDR IDT 的像素一致性；真机 iPhone Safari 与 Android Chrome 的 48MP ProRAW 及 4K 60fps 长时间视频导出建议结合线上 HTTPS 地址实机验收。
+> **说明**：自动化测试已覆盖 Chromium 桌面与移动触控视口（iPhone 14 Pro 尺寸），并在真实 Apple Silicon Metal-3 硬件上验证了 WebGPU vs WebGL 2.0 单 Pass、含全部 LUMA L1 光学参数的多 Pass、Display P3→sRGB OKLab 软色域压缩及全部 7 种 Log/HDR IDT 的像素一致性；真机 iPhone Safari 与 Android Chrome 的 48MP ProRAW 及 4K 60fps 长时间视频导出建议结合线上 HTTPS 地址实机验收。
 
 ---
 
@@ -49,7 +49,7 @@
 
 ## 3. 移动端性能与内存保护机制
 
-1. **双分辨率照片管线 + 零分配视频帧更新**：照片编辑使用自适应代理纹理（移动端上限 1600px，桌面端 2400px）；视频播放复用 GPU 纹理通过 `texSubImage2D` / `copyExternalImageToTexture` 原地更新帧数据，直方图在播放期间节流至 5Hz 保持流畅。
+1. **48MP / 24MP 照片按需内存保护（LUMA Stage L1）+ 零分配视频帧更新**：编辑超过 `12MP` 的高像素照片（如 iPhone 24MP/48MP HEIC/JPEG/ProRAW）时，解码完自适应代理纹理（移动端上限 1600px，桌面端 2400px）后立即释放原分辨率 Canvas 显存/内存，仅在单图或批量全分辨率导出期间按需重解码分块渲染并即时销毁；视频播放复用 GPU 纹理通过 `texSubImage2D` / `copyExternalImageToTexture` 原地更新帧数据，直方图在播放期间节流至 5Hz 保持流畅。
 2. **WebCodecs 队列背压与即时帧释放**：视频逐帧导出严格限制 `decodeQueueSize` / `encodeQueueSize <= 6`，每编码完一帧立即调用 `VideoFrame.close()` 释放硬件显存；导出结束/取消后立即销毁编码器与 GPU 上下文。
-3. **自适应 Halo Overlap 分块与批量内存回收**：照片导出按 1024/2048px 分块（空间滤镜扩展 64px 重叠区）；RAW Worker 与批量队列均在每张完成后立即释放 WASM 堆与原图 Canvas。
+3. **自适应 Halo Overlap 分块与批量内存回收**：照片导出按 1024/2048px 分块（空间滤镜扩展 `64px`、光学 Bloom 扩展 `96px` 重叠区）；RAW Worker 与批量队列均在每张完成后立即释放 WASM 堆与原图 Canvas。
 4. **iOS Safari 杀后台保护 & GPU 上下文恢复**：照片原图与工程 450ms 防抖自动持久化至 IndexedDB，同时监听 `webglcontextlost` / `webglcontextrestored` 与 WebGPU `device.lost`。

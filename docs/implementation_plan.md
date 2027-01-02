@@ -209,6 +209,32 @@ AI_Color_Grading_Studio/
 
 ---
 
+## 7B. LUMA 计算摄影直出演进路线（Stages L1–L4 · 原地升级）
+
+> **演进目标（LUMA — Shoot once. Get the photograph you imagined.）**：在保留全部 Phase 1–4 专业底座（WebGPU/WebGL2、LibRaw WASM、批量、视频、BYOK、离线 PWA）的基础上，面向 iPhone 17 等移动摄影场景全面升级色彩影调直出质感、本地图像分析与自适应直出、端侧人像语义分割肤色保护与极简「直出 / 专业」双模式体验。
+
+### Stage L1：光学影调、真 Display P3 管线、48MP 内存优化与画质基准（已完成并上线）
+- [x] **L1.1 真端到端 Display P3 广色域管线与软色域滚降**：解码阶段先嗅探 ICC 再以 `{ colorSpace: 'display-p3' }` 画布解码（彻底杜绝 P3 进 GPU 前被静默裁切回 sRGB），WebGL2 (`unpackColorSpace = 'display-p3'`) 与 WebGPU (`copyExternalImageToTexture` `colorSpace`) 同步打通；OKLab 8 步二分保色相软色域压缩（`softGamutCompressLinear`，`< 0.1°` OKLab 色相漂移）。
+- [x] **L1.2 电影级 Filmic Tone Mapping、光学 Bloom 与去手机过锐（CGP v2.0 扩展）**：双 GPU 后端（GLSL & WGSL）与 CPU 参考数学同步实装 `tone.{filmic_shoulder, shadow_toe, local_contrast}` 与 `details.{bloom, anti_oversharpen, color_denoise}`，升级 `TiledExporter` 在开启光学 Bloom 时自动扩展 `96px` Halo 重叠区实现零拼缝导出。
+- [x] **L1.3 iPhone 48MP / 24MP 内存安全架构**：超过 `12MP` 的照片编辑期立即释放全分辨率 Canvas，仅驻留原图 `Blob` + 代理纹理，在单图/批量导出时通过 `acquireFullResolutionCanvas()` 按需重解码分块渲染并即时销毁，峰值内存大幅下降。
+- [x] **L1.4 客观画质评测基准体系**：建立 [imageQualityMetrics.ts](file:///Users/alen/project/AI_Color_Grading_Studio/src/core/quality/imageQualityMetrics.ts)（高光/暗部溢出、Monk MST-1..10 肤色稳定度 Δh°、Display P3 软色域压缩色相漂移、边缘光晕 Halo 能量、色阶断层 Banding 与预览/分块一致性）并纳入 37/37 Vitest + 12/12 Playwright + Apple Metal-3 WebGPU 自动化回归。
+
+### Stage L2：本地图像分析 + 模式 A 纯本地自动直出 + 12 款自适应原创风格
+- [ ] 区分直接元数据与算法估计的本地图像分析器（曝光/动态范围/色温偏色/Smart-HDR 平坦度/过锐/噪声/天空与绿植荧光/肤色分布）；
+- [ ] 模式 A 纯本地零 Key 自动处理 + 候选方案与原图同台评分排序（防负优化）；
+- [ ] 12 款原创自适应风格（`AI Signature`, `Natural`, `Portrait`, `Tokyo`, `Hong Kong`, `Classic Chrome`, `Classic Film`, `Nostalgia`, `Landscape`, `Cinematic`, `Midnight`, `Monochrome`）遵循 $P_{\mathrm{final}}=F(P_{\mathrm{base}},I,S,Q,U)$ 动态适配。
+
+### Stage L3：端侧人像语义分割、专业肤色处理与主体背景分离（25% 最高权重）
+- [ ] 端侧懒加载 MediaPipe Selfie Multiclass（6 类掩码）+ Face Landmarker（眼唇保护）+ GPU Guided Filter 边缘细化；
+- [ ] 逆光人脸补光、混合光源肤色去黄去油（保留毛孔纹理、默认不美白不磨皮）、人物与背景光影/色彩分离（低置信度自动降强或关闭）；
+- [ ] CGP v2.0 `portrait` 协议同步打通本地模式 A、外部 Prompt（模式 B）与 BYOK（模式 C）。
+
+### Stage L4：LUMA 极简直出 UI（「直出 / 专业」双模式）与本地个人审美学习
+- [ ] 默认「极简直出模式」（选图 → 自动展示最佳推荐与底部候选条 → 1 步分享保存），一键展开「专业微调」保留全部 9 面板与视频/批量工具；
+- [ ] 完善双击放大等触控手势与本地 IndexedDB 个人审美偏好权重学习（可透明查看、开关与一键清空）。
+
+---
+
 ## 8. 生产部署方案（自有博客子路径挂载）
 
 - **目标线上地址**：`https://web.alenli.cn/about/color-studio/`（挂载于主机 `root@100.127.72.36` 的现有博客 Nginx 站点 `/etc/nginx/sites-available/blog` 下，保留原有 Next.js `/about` 页面零冲突）。
