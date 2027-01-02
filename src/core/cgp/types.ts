@@ -1,6 +1,6 @@
-export const CGP_SCHEMA_VERSION = '1.2.0' as const;
-export const CGP_PIPELINE_VERSION = '3.0' as const;
-export const CGP_CAPABILITY_PROFILE = 'phase3-photo-video-v3' as const;
+export const CGP_SCHEMA_VERSION = '2.0.0' as const;
+export const CGP_PIPELINE_VERSION = '4.0' as const;
+export const CGP_CAPABILITY_PROFILE = 'luma-v4-optical' as const;
 
 export type InputColorProfile =
   | 'standard'
@@ -65,6 +65,12 @@ export interface LightAdjustments {
   fade: number; // 0 .. 100
 }
 
+export interface ToneAdjustments {
+  filmic_shoulder: number; // 0 .. 100 (Filmic highlight roll-off + smooth highlight desaturation)
+  shadow_toe: number; // 0 .. 100 (Natural black toe anchoring to counter Smart HDR flatness)
+  local_contrast: number; // -100 .. +100 (Wide-radius macro tonal depth)
+}
+
 export interface ColorAdjustments {
   temperature: number; // -100 .. +100 (cool to warm)
   tint: number; // -100 .. +100 (green to magenta)
@@ -107,7 +113,10 @@ export interface DetailsAdjustments {
   clarity: number; // -100 .. +100 (multi-pass mid-frequency local contrast)
   texture: number; // -100 .. +100 (multi-pass high-frequency surface detail)
   dehaze: number; // -100 .. +100 (dark-channel atmospheric haze removal/addition)
-  denoise: number; // 0 .. 100 (edge-preserving bilateral denoise)
+  denoise: number; // 0 .. 100 (edge-preserving bilateral luminance denoise)
+  color_denoise: number; // 0 .. 100 (chrominance-only color noise reduction)
+  anti_oversharpen: number; // 0 .. 100 (edge-aware attenuation of harsh phone sharpening halos)
+  bloom: number; // 0 .. 100 (optical highlight bloom / subtle film halation)
   vignette: number; // -100 .. +100 (negative = dark vignette, positive = bright edge)
   grain: number; // 0 .. 100
   grain_size: number; // 0 .. 100
@@ -132,6 +141,7 @@ export interface GradingAdjustments {
   master_strength: number; // 0 .. 100
   input_profile: InputColorProfile;
   light: LightAdjustments;
+  tone: ToneAdjustments;
   color: ColorAdjustments;
   hsl: HslAdjustments;
   curves: CurvesAdjustments;
@@ -144,6 +154,7 @@ export interface PartialGradingAdjustments {
   master_strength?: number;
   input_profile?: InputColorProfile;
   light?: Partial<LightAdjustments>;
+  tone?: Partial<ToneAdjustments>;
   color?: Partial<ColorAdjustments>;
   hsl?: Partial<Record<HslColorKey, Partial<HslBandAdjustment>>>;
   curves?: Partial<CurvesAdjustments>;

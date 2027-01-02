@@ -46,7 +46,11 @@ export function hasSpatialFilters(adj: GradingAdjustments): boolean {
     Math.abs(adj.details.clarity) > 1e-4 ||
     Math.abs(adj.details.texture) > 1e-4 ||
     Math.abs(adj.details.dehaze) > 1e-4 ||
-    Math.abs(adj.details.denoise) > 1e-4
+    Math.abs(adj.details.denoise) > 1e-4 ||
+    Math.abs(adj.details.color_denoise ?? 0) > 1e-4 ||
+    Math.abs(adj.details.anti_oversharpen ?? 0) > 1e-4 ||
+    Math.abs(adj.details.bloom ?? 0) > 1e-4 ||
+    Math.abs(adj.tone?.local_contrast ?? 0) > 1e-4
   );
 }
 
@@ -185,6 +189,8 @@ interface MainUniforms {
   uBlacks: WebGLUniformLocation | null;
   uBrilliance: WebGLUniformLocation | null;
   uFade: WebGLUniformLocation | null;
+  uFilmicShoulder: WebGLUniformLocation | null;
+  uShadowToe: WebGLUniformLocation | null;
   uTemperature: WebGLUniformLocation | null;
   uTint: WebGLUniformLocation | null;
   uVibrance: WebGLUniformLocation | null;
@@ -243,6 +249,7 @@ export class WebGL2Backend implements RenderBackend {
   private blurTempFbo: FboTarget | null = null;
   private fineBlurFbo: FboTarget | null = null;
   private wideBlurFbo: FboTarget | null = null;
+  private bloomFbo: FboTarget | null = null;
 
   // Cached inputs for automatic webglcontextlost recovery
   private cachedSource: TexImageSource | ImageData | null = null;
@@ -409,6 +416,8 @@ export class WebGL2Backend implements RenderBackend {
       uBlacks: gl.getUniformLocation(program, 'uBlacks'),
       uBrilliance: gl.getUniformLocation(program, 'uBrilliance'),
       uFade: gl.getUniformLocation(program, 'uFade'),
+      uFilmicShoulder: gl.getUniformLocation(program, 'uFilmicShoulder'),
+      uShadowToe: gl.getUniformLocation(program, 'uShadowToe'),
       uTemperature: gl.getUniformLocation(program, 'uTemperature'),
       uTint: gl.getUniformLocation(program, 'uTint'),
       uVibrance: gl.getUniformLocation(program, 'uVibrance'),
@@ -570,6 +579,7 @@ export class WebGL2Backend implements RenderBackend {
       this.blurTempFbo,
       this.fineBlurFbo,
       this.wideBlurFbo,
+      this.bloomFbo,
     ]) {
       if (!ref) continue;
       gl.deleteTexture(ref.tex);
@@ -583,6 +593,7 @@ export class WebGL2Backend implements RenderBackend {
     this.blurTempFbo = null;
     this.fineBlurFbo = null;
     this.wideBlurFbo = null;
+    this.bloomFbo = null;
   }
 
   setSourceImage(
@@ -619,6 +630,14 @@ export class WebGL2Backend implements RenderBackend {
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0);
     gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
+    if ('unpackColorSpace' in gl) {
+      try {
+        (gl as WebGL2RenderingContext & { unpackColorSpace: PredefinedColorSpace }).unpackColorSpace =
+          colorSpace === 'display-p3' ? 'display-p3' : 'srgb';
+      } catch {
+        // fallback silently
+      }
+    }
 
     if (!sameDims) {
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
@@ -764,6 +783,8 @@ export class WebGL2Backend implements RenderBackend {
     gl.uniform1f(u.uBlacks, adjustments.light.blacks / 100);
     gl.uniform1f(u.uBrilliance, adjustments.light.brilliance / 100);
     gl.uniform1f(u.uFade, adjustments.light.fade / 100);
+    gl.uniform1f(u.uFilmicShoulder, (adjustments.tone?.filmic_shoulder ?? 0) / 100);
+    gl.uniform1f(u.uShadowToe, (adjustments.tone?.shadow_toe ?? 0) / 100);
 
     gl.uniform1f(u.uTemperature, adjustments.color.temperature / 100);
     gl.uniform1f(u.uTint, adjustments.color.tint / 100);
@@ -903,9 +924,10 @@ export class WebGL2Backend implements RenderBackend {
       lutOverride: options.lutOverride,
     });
 
-    // Pass 2A: Edge-Preserving Bilateral Denoise (optional)
+    // Pass 2A: Edge-Preserving Bilateral Luminance & Chrominance Denoise (optional)
     let activeBaseTex = this.baseFbo.tex;
-    if (adjustments.details.denoise > 0 && this.denoiseProgram) {
+    const colorDenoiseVal = adjustments.details.color_denoise ?? 0;
+    if ((adjustments.details.denoise > 0 || colorDenoiseVal > 0) && this.denoiseProgram) {
       this.denoiseFbo = this.ensureFbo(this.denoiseFbo, targetW, targetH, useHalfFloat, true);
       gl.bindFramebuffer(gl.FRAMEBUFFER, this.denoiseFbo.fbo);
       gl.viewport(0, 0, targetW, targetH);
@@ -922,51 +944,76 @@ export class WebGL2Backend implements RenderBackend {
         (1.2 * refScale) / Math.max(1, targetH),
       );
       gl.uniform1f(gl.getUniformLocation(this.denoiseProgram, 'uDenoise'), adjustments.details.denoise / 100);
+      gl.uniform1f(gl.getUniformLocation(this.denoiseProgram, 'uColorDenoise'), colorDenoiseVal / 100);
       gl.drawArrays(gl.TRIANGLES, 0, 6);
       gl.bindVertexArray(null);
       activeBaseTex = this.denoiseFbo.tex;
     }
 
-    // Pass 2B: Separable Fine & Wide Gaussian Blur FBOs (when Texture or Clarity is non-zero)
-    const needBlur = Math.abs(adjustments.details.texture) > 1e-4 || Math.abs(adjustments.details.clarity) > 1e-4;
+    // Pass 2B: Separable Fine, Wide & Optical Bloom Gaussian Blur FBOs
+    const localContrastVal = adjustments.tone?.local_contrast ?? 0;
+    const antiOversharpenVal = adjustments.details.anti_oversharpen ?? 0;
+    const bloomVal = adjustments.details.bloom ?? 0;
+    const needBlur =
+      Math.abs(adjustments.details.texture) > 1e-4 ||
+      Math.abs(adjustments.details.clarity) > 1e-4 ||
+      Math.abs(localContrastVal) > 1e-4 ||
+      antiOversharpenVal > 1e-4;
     let fineTex = activeBaseTex;
     let wideTex = activeBaseTex;
+    let bloomTex = activeBaseTex;
+
+    const runSeparableBlur = (
+      srcTex: WebGLTexture,
+      dstFbo: FboTarget,
+      radiusPx: number,
+      extractBright = false,
+    ) => {
+      const bp = this.blurProgram!;
+      gl.useProgram(bp);
+      gl.bindVertexArray(this.vao);
+      gl.uniform1f(gl.getUniformLocation(bp, 'uFlipOutputY'), options.flipOutputY ? 1.0 : 0.0);
+      gl.uniform4f(gl.getUniformLocation(bp, 'uTileRect'), tile.u0, tile.v0, tile.uSize, tile.vSize);
+
+      // Horizontal pass -> blurTempFbo
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.blurTempFbo!.fbo);
+      gl.viewport(0, 0, targetW, targetH);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, srcTex);
+      gl.uniform1i(gl.getUniformLocation(bp, 'uInputTex'), 0);
+      gl.uniform1f(gl.getUniformLocation(bp, 'uExtractBright'), extractBright ? 1.0 : 0.0);
+      gl.uniform2f(gl.getUniformLocation(bp, 'uDirectionStep'), radiusPx / Math.max(1, targetW), 0);
+      gl.drawArrays(gl.TRIANGLES, 0, 6);
+
+      // Vertical pass -> dstFbo
+      gl.bindFramebuffer(gl.FRAMEBUFFER, dstFbo.fbo);
+      gl.viewport(0, 0, targetW, targetH);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, this.blurTempFbo!.tex);
+      gl.uniform1f(gl.getUniformLocation(bp, 'uExtractBright'), 0.0);
+      gl.uniform2f(gl.getUniformLocation(bp, 'uDirectionStep'), 0, radiusPx / Math.max(1, targetH));
+      gl.drawArrays(gl.TRIANGLES, 0, 6);
+      gl.bindVertexArray(null);
+    };
+
+    if ((needBlur || bloomVal > 1e-4) && this.blurProgram) {
+      this.blurTempFbo = this.ensureFbo(this.blurTempFbo, targetW, targetH, useHalfFloat, true);
+    }
 
     if (needBlur && this.blurProgram) {
-      this.blurTempFbo = this.ensureFbo(this.blurTempFbo, targetW, targetH, useHalfFloat, true);
       this.fineBlurFbo = this.ensureFbo(this.fineBlurFbo, targetW, targetH, useHalfFloat, true);
       this.wideBlurFbo = this.ensureFbo(this.wideBlurFbo, targetW, targetH, useHalfFloat, true);
-
-      const runSeparableBlur = (srcTex: WebGLTexture, dstFbo: FboTarget, radiusPx: number) => {
-        const bp = this.blurProgram!;
-        gl.useProgram(bp);
-        gl.bindVertexArray(this.vao);
-        gl.uniform1f(gl.getUniformLocation(bp, 'uFlipOutputY'), options.flipOutputY ? 1.0 : 0.0);
-        gl.uniform4f(gl.getUniformLocation(bp, 'uTileRect'), tile.u0, tile.v0, tile.uSize, tile.vSize);
-
-        // Horizontal pass -> blurTempFbo
-        gl.bindFramebuffer(gl.FRAMEBUFFER, this.blurTempFbo!.fbo);
-        gl.viewport(0, 0, targetW, targetH);
-        gl.activeTexture(gl.TEXTURE0);
-        gl.bindTexture(gl.TEXTURE_2D, srcTex);
-        gl.uniform1i(gl.getUniformLocation(bp, 'uInputTex'), 0);
-        gl.uniform2f(gl.getUniformLocation(bp, 'uDirectionStep'), radiusPx / Math.max(1, targetW), 0);
-        gl.drawArrays(gl.TRIANGLES, 0, 6);
-
-        // Vertical pass -> dstFbo
-        gl.bindFramebuffer(gl.FRAMEBUFFER, dstFbo.fbo);
-        gl.viewport(0, 0, targetW, targetH);
-        gl.activeTexture(gl.TEXTURE0);
-        gl.bindTexture(gl.TEXTURE_2D, this.blurTempFbo!.tex);
-        gl.uniform2f(gl.getUniformLocation(bp, 'uDirectionStep'), 0, radiusPx / Math.max(1, targetH));
-        gl.drawArrays(gl.TRIANGLES, 0, 6);
-        gl.bindVertexArray(null);
-      };
-
-      runSeparableBlur(activeBaseTex, this.fineBlurFbo, 1.0 * refScale);
-      runSeparableBlur(this.fineBlurFbo.tex, this.wideBlurFbo, 3.0 * refScale);
+      runSeparableBlur(activeBaseTex, this.fineBlurFbo, 1.0 * refScale, false);
+      runSeparableBlur(this.fineBlurFbo.tex, this.wideBlurFbo, 3.0 * refScale, false);
       fineTex = this.fineBlurFbo.tex;
       wideTex = this.wideBlurFbo.tex;
+    }
+
+    if (bloomVal > 1e-4 && this.blurProgram) {
+      this.bloomFbo = this.ensureFbo(this.bloomFbo, targetW, targetH, useHalfFloat, true);
+      runSeparableBlur(activeBaseTex, this.bloomFbo, 4.5 * refScale, true);
+      runSeparableBlur(this.bloomFbo.tex, this.bloomFbo, 8.5 * refScale, false);
+      bloomTex = this.bloomFbo.tex;
     }
 
     // Pass 3: Final Spatial Composite into targetFbo (screen or readback)
@@ -999,6 +1046,10 @@ export class WebGL2Backend implements RenderBackend {
     gl.bindTexture(gl.TEXTURE_2D, wideTex);
     gl.uniform1i(gl.getUniformLocation(cp, 'uWideBlurTex'), 3);
 
+    gl.activeTexture(gl.TEXTURE4);
+    gl.bindTexture(gl.TEXTURE_2D, bloomTex);
+    gl.uniform1i(gl.getUniformLocation(cp, 'uBloomTex'), 4);
+
     gl.uniform1f(gl.getUniformLocation(cp, 'uFlipOutputY'), options.flipOutputY ? 1.0 : 0.0);
     gl.uniform4f(gl.getUniformLocation(cp, 'uTileRect'), tile.u0, tile.v0, tile.uSize, tile.vSize);
     gl.uniform2f(gl.getUniformLocation(cp, 'uTexSize'), targetW, targetH);
@@ -1008,6 +1059,9 @@ export class WebGL2Backend implements RenderBackend {
     gl.uniform1f(gl.getUniformLocation(cp, 'uClarity'), adjustments.details.clarity / 100);
     gl.uniform1f(gl.getUniformLocation(cp, 'uTexture'), adjustments.details.texture / 100);
     gl.uniform1f(gl.getUniformLocation(cp, 'uDehaze'), adjustments.details.dehaze / 100);
+    gl.uniform1f(gl.getUniformLocation(cp, 'uLocalContrast'), localContrastVal / 100);
+    gl.uniform1f(gl.getUniformLocation(cp, 'uAntiOversharpen'), antiOversharpenVal / 100);
+    gl.uniform1f(gl.getUniformLocation(cp, 'uBloom'), bloomVal / 100);
     gl.uniform1f(gl.getUniformLocation(cp, 'uSharpness'), adjustments.details.sharpness / 100);
     gl.uniform1f(gl.getUniformLocation(cp, 'uVignette'), adjustments.details.vignette / 100);
     gl.uniform1f(gl.getUniformLocation(cp, 'uGrain'), adjustments.details.grain / 100);

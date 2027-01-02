@@ -99,6 +99,93 @@ export function isOutOfUnitGamut(r: number, g: number, b: number, eps = 0.002): 
 }
 
 /**
+ * Hue-preserving perceptual soft gamut compression in linear sRGB (CSS Color 4 / OKLab chroma bisection):
+ * When wide-gamut colors (e.g. Display P3 / Adobe RGB) map outside [0, 1]^3 in sRGB,
+ * holds OKLab lightness L and perceptual hue angle h strictly constant while binary-searching
+ * chroma scale t in [0, 1] (8 steps -> < 0.1° OKLab hue drift!).
+ * Exact mathematical identity for all in-gamut triplets in [0, 1]^3.
+ */
+export function softGamutCompressLinear(r: number, g: number, b: number): [number, number, number] {
+  if (r >= 0 && g >= 0 && b >= 0 && r <= 1 && g <= 1 && b <= 1) {
+    return [r, g, b];
+  }
+  const [L, a, bLab] = linearSrgbToOklab(r, g, b);
+  if (L <= 0) return [0, 0, 0];
+  if (L >= 1) return [1, 1, 1];
+
+  let lo = 0;
+  let hi = 1;
+  for (let i = 0; i < 8; i++) {
+    const mid = 0.5 * (lo + hi);
+    const [tr, tg, tb] = oklabToLinearSrgb(L, a * mid, bLab * mid);
+    if (tr >= 0 && tg >= 0 && tb >= 0 && tr <= 1 && tg <= 1 && tb <= 1) {
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+  const [fr, fg, fb] = oklabToLinearSrgb(L, a * lo, bLab * lo);
+  return [
+    Math.max(0, Math.min(1, fr)),
+    Math.max(0, Math.min(1, fg)),
+    Math.max(0, Math.min(1, fb)),
+  ];
+}
+
+/**
+ * Filmic Highlight Shoulder Roll-off with natural highlight desaturation (CPU reference matching GLSL/WGSL).
+ * Leaves linear values <= 0.42 (~0.68 sRGB, preserving 18% middle gray & portrait skin tones completely)
+ * untouched, and asymptotically rolls bright highlights under 1.0 with C∞ continuity at strength=0.
+ */
+export function applyFilmicShoulderLinear(
+  r: number,
+  g: number,
+  b: number,
+  strength01: number,
+): [number, number, number] {
+  if (strength01 <= 1e-5) return [r, g, b];
+  const s = Math.max(0, Math.min(1, strength01));
+  const y = Math.max(0, 0.2126 * r + 0.7152 * g + 0.0722 * b);
+  const driver = Math.max(y, r, g, b);
+  const knee = 0.42;
+  if (driver <= knee) return [r, g, b];
+
+  const excess = driver - knee;
+  const maxRoll = 1.0 - knee;
+  const k = s * 1.35;
+  const rolledExcess = (maxRoll * excess) / (maxRoll + excess * k);
+  const targetDriver = knee + rolledExcess;
+  const ratio = driver > 1e-6 ? targetDriver / driver : 1;
+
+  let nr = r * ratio;
+  let ng = g * ratio;
+  let nb = b * ratio;
+
+  const newY = Math.max(0, 0.2126 * nr + 0.7152 * ng + 0.0722 * nb);
+  // Natural optical highlight desaturation (film shoulder roll-off into creamy highlights)
+  const desatT = Math.min(1, Math.max(0, (targetDriver - 0.55) / 0.45));
+  const desat = desatT * desatT * s * 0.42;
+  nr = nr + (newY - nr) * desat;
+  ng = ng + (newY - ng) * desat;
+  nb = nb + (newY - nb) * desat;
+  return [nr, ng, nb];
+}
+
+/**
+ * Filmic Shadow Toe Anchoring (CPU reference matching GLSL/WGSL).
+ * Counteracts iPhone Smart HDR's flat washed-out shadows by re-establishing natural deep blacks
+ * below perceptual luma 0.42 while keeping 0 -> 0 and midtones >= 0.45 completely anchored.
+ */
+export function applyShadowToePerceptual(yPer: number, strength01: number): number {
+  if (strength01 <= 1e-5 || yPer <= 0 || yPer >= 0.45) return yPer;
+  const s = Math.max(0, Math.min(1, strength01));
+  const u = Math.min(1, Math.max(0, yPer / 0.45));
+  const toeWeight = Math.pow(1 - u, 1.35);
+  const deepen = yPer * (1 - s * 0.48 * toeWeight);
+  return Math.max(0, deepen);
+}
+
+/**
  * Computes CGP White Balance (temperature, tint in [-100, 100]) to neutralize
  * a sampled sRGB neutral-gray pixel [0..1]^3 (White Balance Eyedropper tool).
  * Matches the shader's white balance gain math:

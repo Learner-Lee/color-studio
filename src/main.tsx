@@ -20,6 +20,12 @@ import { probeVideoCapabilities } from './core/media/videoCapabilities';
 import { createZipBytes } from './core/storage/zipWriter';
 import { encryptSecretPayload, decryptSecretPayload } from './core/ai/keyVault';
 import { auditGradingQuality, autoFixGradingQuality } from './core/ai/qualityInspector';
+import {
+  compareImageBuffers,
+  evaluateImageQualityMetrics,
+  measureSkinToneStability,
+  MONK_SKIN_TONE_PATCHES_SRGB,
+} from './core/quality/imageQualityMetrics';
 
 declare global {
   interface Window {
@@ -45,6 +51,10 @@ declare global {
       decryptSecretPayload: typeof decryptSecretPayload;
       auditGradingQuality: typeof auditGradingQuality;
       autoFixGradingQuality: typeof autoFixGradingQuality;
+      evaluateImageQualityMetrics: typeof evaluateImageQualityMetrics;
+      compareImageBuffers: typeof compareImageBuffers;
+      measureSkinToneStability: typeof measureSkinToneStability;
+      MONK_SKIN_TONE_PATCHES_SRGB: typeof MONK_SKIN_TONE_PATCHES_SRGB;
       Mp4Muxer: typeof Muxer;
       Mp4ArrayBufferTarget: typeof ArrayBufferTarget;
     };
@@ -73,6 +83,10 @@ window.__COLOR_STUDIO_ENGINE__ = {
   decryptSecretPayload,
   auditGradingQuality,
   autoFixGradingQuality,
+  evaluateImageQualityMetrics,
+  compareImageBuffers,
+  measureSkinToneStability,
+  MONK_SKIN_TONE_PATCHES_SRGB,
   Mp4Muxer: Muxer,
   Mp4ArrayBufferTarget: ArrayBufferTarget,
 };

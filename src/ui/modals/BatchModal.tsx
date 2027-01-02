@@ -21,7 +21,11 @@ import {
   exportGradedImageTiled,
 } from '../../core/engine/TiledExporter';
 import { canNativeShareFile, shareOrDownloadFile } from '../../core/media/aiHandoff';
-import { decodeImageFile, releaseDecodedMedia } from '../../core/media/decoder';
+import {
+  acquireFullResolutionCanvas,
+  decodeImageFile,
+  releaseDecodedMedia,
+} from '../../core/media/decoder';
 import { createZipBlob, ZipEntryInput } from '../../core/storage/zipWriter';
 import { lutRegistry } from '../../store/lutRegistry';
 import { BatchPhotoItem, useStudioStore } from '../../store/useStudioStore';
@@ -165,27 +169,39 @@ export const BatchModal: React.FC = () => {
           const outCs: WorkingColorSpace | undefined =
             outputColorChoice === 'auto' ? undefined : outputColorChoice;
 
-          const res = await exportGradedImageTiled(
-            decoded.originalCanvas,
-            itemAdj,
-            itemTr,
-            lut,
-            decoded.metadata,
-            {
-              format,
-              bitDepth: format === 'image/png' ? bitDepth : 8,
-              outputColorSpace: outCs,
-              quality: quality / 100,
-              maxEdge,
-              preserveExif,
-              stripGps,
-              preserveIcc,
-              signal: controller.signal,
-              onProgress: (p) => {
-                setOverallProgress((i + p) / queue.length);
-              },
-            },
+          const fullSource = await acquireFullResolutionCanvas(decoded, (stage) =>
+            setStageText(`[${i + 1}/${queue.length}] ${item.fileName} · ${stage}`),
           );
+
+          let res;
+          try {
+            res = await exportGradedImageTiled(
+              fullSource.canvas,
+              itemAdj,
+              itemTr,
+              lut,
+              decoded.metadata,
+              {
+                format,
+                bitDepth: format === 'image/png' ? bitDepth : 8,
+                outputColorSpace: outCs,
+                quality: quality / 100,
+                maxEdge,
+                preserveExif,
+                stripGps,
+                preserveIcc,
+                signal: controller.signal,
+                onProgress: (p) => {
+                  setOverallProgress((i + p) / queue.length);
+                },
+              },
+            );
+          } finally {
+            if (fullSource.shouldRelease) {
+              fullSource.canvas.width = 0;
+              fullSource.canvas.height = 0;
+            }
+          }
 
           if (deliveryMode === 'zip') {
             const bytes = new Uint8Array(await res.blob.arrayBuffer());

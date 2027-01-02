@@ -5,7 +5,9 @@ import { StudioSlider } from '../components/StudioSlider';
 
 export const LightPanel: React.FC = () => {
   const light = useStudioStore((s) => s.adjustments.light);
+  const tone = useStudioStore((s) => s.adjustments.tone);
   const setLightParam = useStudioStore((s) => s.setLightParam);
+  const setToneParam = useStudioStore((s) => s.setToneParam);
   const commitHistory = useStudioStore((s) => s.commitHistory);
   const setIsInteracting = useStudioStore((s) => s.setIsInteracting);
 
@@ -18,7 +20,10 @@ export const LightPanel: React.FC = () => {
     setLightParam('blacks', 0);
     setLightParam('brilliance', 0);
     setLightParam('fade', 0);
-    commitHistory('重置光线参数');
+    setToneParam('filmic_shoulder', 0);
+    setToneParam('shadow_toe', 0);
+    setToneParam('local_contrast', 0);
+    commitHistory('重置光线与电影影调参数');
   };
 
   return (
@@ -113,6 +118,43 @@ export const LightPanel: React.FC = () => {
         onChange={(v) => setLightParam('fade', v)}
         onCommit={() => commitHistory('调整褪色')}
         onInteractChange={setIsInteracting}
+      />
+
+      <div className="my-2 border-t border-white/10 pt-2">
+        <span className="text-[10px] font-semibold tracking-wider text-amber-300/90 uppercase">
+          LUMA 光学影调（抗 Smart HDR 平坦感）
+        </span>
+      </div>
+
+      <StudioSlider
+        label="电影高光滚降 Filmic Shoulder"
+        value={tone?.filmic_shoulder ?? 0}
+        min={0}
+        max={100}
+        onChange={(v) => setToneParam('filmic_shoulder', v)}
+        onCommit={() => commitHistory('调整 Filmic 高光滚降')}
+        onInteractChange={setIsInteracting}
+        testId="slider-filmic-shoulder"
+      />
+      <StudioSlider
+        label="暗部黑位扎根 Shadow Toe"
+        value={tone?.shadow_toe ?? 0}
+        min={0}
+        max={100}
+        onChange={(v) => setToneParam('shadow_toe', v)}
+        onCommit={() => commitHistory('调整 Shadow Toe 暗部扎根')}
+        onInteractChange={setIsInteracting}
+        testId="slider-shadow-toe"
+      />
+      <StudioSlider
+        label="立体局部对比 Local Contrast"
+        value={tone?.local_contrast ?? 0}
+        min={-100}
+        max={100}
+        onChange={(v) => setToneParam('local_contrast', v)}
+        onCommit={() => commitHistory('调整立体局部对比')}
+        onInteractChange={setIsInteracting}
+        testId="slider-local-contrast"
       />
     </div>
   );

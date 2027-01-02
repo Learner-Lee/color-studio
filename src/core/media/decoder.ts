@@ -2,41 +2,94 @@ import { inspectMediaFile, MediaMetadata, sniffImageFormat } from './metadata';
 import { decodeCameraRaw } from './rawDecoder';
 
 export interface DecodedMedia {
-  originalCanvas: HTMLCanvasElement;
+  /** Null when original photo > 12MP (memory-protected mode); re-decoded on demand during export. */
+  originalCanvas: HTMLCanvasElement | null;
   proxyCanvas: HTMLCanvasElement;
   originalWidth: number;
   originalHeight: number;
   proxyWidth: number;
   proxyHeight: number;
   decodePath: 'native' | 'libheif-wasm' | 'libraw-wasm';
+  /** Actual 2D canvas color space backing the decoded pixel buffer ('display-p3' preserves wide gamut!). */
+  canvasColorSpace: 'display-p3' | 'srgb';
+  /** True when >12MP full-res canvas was released immediately after proxy creation to prevent iOS OOM. */
+  originalReleasedForMemory: boolean;
   metadata: MediaMetadata;
   blob: Blob;
 }
 
 const MAX_SAFE_DECODE_PIXELS = 85_000_000; // ~85MP guard for browser stability
+export const RESIDENT_ORIGINAL_MAX_PIXELS = 12_000_000; // >12MP (24MP/48MP iPhone) uses on-demand export decode
+
+let cachedP32dSupport: boolean | null = null;
+
+/**
+ * Probes whether the current browser supports wide-gamut Display P3 2D canvases
+ * so iPhone Display P3 photos never silently clip to sRGB before entering the GPU.
+ */
+export function supportsDisplayP3Canvas2D(): boolean {
+  if (cachedP32dSupport !== null) return cachedP32dSupport;
+  if (typeof document === 'undefined') {
+    cachedP32dSupport = false;
+    return false;
+  }
+  try {
+    const c = document.createElement('canvas');
+    c.width = 1;
+    c.height = 1;
+    const ctx = c.getContext('2d', { colorSpace: 'display-p3' }) as
+      | (CanvasRenderingContext2D & {
+          getContextAttributes?: () => { colorSpace?: string };
+        })
+      | null;
+    cachedP32dSupport = Boolean(ctx && ctx.getContextAttributes?.().colorSpace === 'display-p3');
+    c.width = 0;
+    c.height = 0;
+  } catch {
+    cachedP32dSupport = false;
+  }
+  return cachedP32dSupport;
+}
+
+function createCanvas2D(
+  width: number,
+  height: number,
+  wantDisplayP3: boolean,
+): { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D; actualSpace: 'display-p3' | 'srgb' } {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const useP3 = wantDisplayP3 && supportsDisplayP3Canvas2D();
+  const ctx = canvas.getContext('2d', {
+    colorSpace: useP3 ? 'display-p3' : 'srgb',
+    willReadFrequently: false,
+  }) as CanvasRenderingContext2D | null;
+  if (!ctx) throw new Error('无法创建 2D Canvas 上下文');
+  return { canvas, ctx, actualSpace: useP3 ? 'display-p3' : 'srgb' };
+}
 
 function createScaledCanvas(
   source: CanvasImageSource,
   srcW: number,
   srcH: number,
   maxEdge: number,
-): { canvas: HTMLCanvasElement; width: number; height: number } {
+  wantDisplayP3: boolean,
+): { canvas: HTMLCanvasElement; width: number; height: number; actualSpace: 'display-p3' | 'srgb' } {
   const longest = Math.max(srcW, srcH);
   const scale = longest > maxEdge ? maxEdge / longest : 1;
   const width = Math.max(1, Math.round(srcW * scale));
   const height = Math.max(1, Math.round(srcH * scale));
-  const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
-  const ctx = canvas.getContext('2d', { willReadFrequently: false });
-  if (!ctx) throw new Error('无法创建 2D Canvas 上下文');
+  const { canvas, ctx, actualSpace } = createCanvas2D(width, height, wantDisplayP3);
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(source, 0, 0, width, height);
-  return { canvas, width, height };
+  return { canvas, width, height, actualSpace };
 }
 
-async function decodeNative(blob: Blob): Promise<{ canvas: HTMLCanvasElement; width: number; height: number }> {
+async function decodeNative(
+  blob: Blob,
+  wantDisplayP3: boolean,
+): Promise<{ canvas: HTMLCanvasElement; width: number; height: number; actualSpace: 'display-p3' | 'srgb' }> {
   // Modern browsers (including iOS Safari 15+ and Chrome) apply EXIF orientation automatically via imageOrientation: 'from-image'
   if (typeof createImageBitmap === 'function') {
     try {
@@ -47,13 +100,9 @@ async function decodeNative(blob: Blob): Promise<{ canvas: HTMLCanvasElement; wi
         if (w * h > MAX_SAFE_DECODE_PIXELS) {
           throw new Error(`图片像素超过浏览器安全上限（${w}×${h}）`);
         }
-        const canvas = document.createElement('canvas');
-        canvas.width = w;
-        canvas.height = h;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) throw new Error('无法创建 2D 上下文');
+        const { canvas, ctx, actualSpace } = createCanvas2D(w, h, wantDisplayP3);
         ctx.drawImage(bitmap, 0, 0);
-        return { canvas, width: w, height: h };
+        return { canvas, width: w, height: h, actualSpace };
       } finally {
         bitmap.close();
       }
@@ -78,13 +127,9 @@ async function decodeNative(blob: Blob): Promise<{ canvas: HTMLCanvasElement; wi
     if (w * h > MAX_SAFE_DECODE_PIXELS) {
       throw new Error(`图片像素超过浏览器安全上限（${w}×${h}）`);
     }
-    const canvas = document.createElement('canvas');
-    canvas.width = w;
-    canvas.height = h;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) throw new Error('无法创建 2D 上下文');
+    const { canvas, ctx, actualSpace } = createCanvas2D(w, h, wantDisplayP3);
     ctx.drawImage(img, 0, 0);
-    return { canvas, width: w, height: h };
+    return { canvas, width: w, height: h, actualSpace };
   } finally {
     URL.revokeObjectURL(url);
   }
@@ -95,7 +140,8 @@ async function decodeNative(blob: Blob): Promise<{ canvas: HTMLCanvasElement; wi
  */
 async function decodeHeicWithWasm(
   blob: Blob,
-): Promise<{ canvas: HTMLCanvasElement; width: number; height: number }> {
+  wantDisplayP3: boolean,
+): Promise<{ canvas: HTMLCanvasElement; width: number; height: number; actualSpace: 'display-p3' | 'srgb' }> {
   const mod = await import('libheif-js/wasm-bundle');
   const libheif = (mod.default ?? mod) as {
     HeifDecoder: new () => {
@@ -124,12 +170,7 @@ async function decodeHeicWithWasm(
     throw new Error('HEIC 图像尺寸无效。');
   }
 
-  const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('无法创建 HEIC 输出 Canvas');
-
+  const { canvas, ctx, actualSpace } = createCanvas2D(width, height, wantDisplayP3);
   const imageData = ctx.createImageData(width, height);
   await new Promise<void>((resolve, reject) => {
     primary.display(imageData, (displayData) => {
@@ -142,12 +183,13 @@ async function decodeHeicWithWasm(
   });
 
   ctx.putImageData(imageData, 0, 0);
-  return { canvas, width, height };
+  return { canvas, width, height, actualSpace };
 }
 
 /**
- * Decodes JPEG, PNG, WebP, or HEIC (native Safari first, libheif WASM fallback) into
- * both an upright full-resolution canvas and a fast proxy canvas for mobile-friendly GPU editing.
+ * Decodes JPEG, PNG, WebP, HEIC, or Camera RAW with pre-decode ICC sniffing so Display P3
+ * photos keep wide-gamut pixels intact, and automatically releases >12MP full-res canvases
+ * after proxy generation to prevent iPhone Safari 24MP/48MP OOM crashes.
  */
 export async function decodeImageFile(
   blob: Blob,
@@ -158,29 +200,39 @@ export async function decodeImageFile(
   const headerSlice = new Uint8Array(await blob.slice(0, 64).arrayBuffer());
   const format = sniffImageFormat(headerSlice, fileName, blob.type || '');
 
-  let decoded: { canvas: HTMLCanvasElement; width: number; height: number };
+  // Pre-inspect ICC/metadata BEFORE drawing to 2D canvas so Display P3 photos decode into a P3 canvas!
+  const preMeta = await inspectMediaFile(blob, fileName, 0, 0);
+  const wantDisplayP3 = preMeta.colorSpace === 'display-p3';
+
+  let decoded: {
+    canvas: HTMLCanvasElement;
+    width: number;
+    height: number;
+    actualSpace: 'display-p3' | 'srgb';
+  };
   let decodePath: 'native' | 'libheif-wasm' | 'libraw-wasm' = 'native';
   let rawExtraMeta: Awaited<ReturnType<typeof decodeCameraRaw>> | null = null;
 
   if (format === 'raw') {
     rawExtraMeta = await decodeCameraRaw(blob, {
-      outputColorSpace: 'srgb',
+      outputColorSpace: preMeta.colorSpace === 'adobe-rgb' ? 'adobe-rgb' : 'srgb',
       onProgress,
     });
     decoded = {
       canvas: rawExtraMeta.canvas,
       width: rawExtraMeta.width,
       height: rawExtraMeta.height,
+      actualSpace: 'srgb',
     };
     decodePath = 'libraw-wasm';
   } else {
     try {
-      decoded = await decodeNative(blob);
+      decoded = await decodeNative(blob, wantDisplayP3);
     } catch (nativeErr) {
       if (format === 'heic') {
         try {
           onProgress?.('正在按需加载 libheif WASM 解码 HEIC...');
-          decoded = await decodeHeicWithWasm(blob);
+          decoded = await decodeHeicWithWasm(blob, wantDisplayP3);
           decodePath = 'libheif-wasm';
         } catch (wasmErr) {
           const msg = wasmErr instanceof Error ? wasmErr.message : String(wasmErr);
@@ -193,7 +245,19 @@ export async function decodeImageFile(
     }
   }
 
-  const metadata = await inspectMediaFile(blob, fileName, decoded.width, decoded.height);
+  const megapixels = Math.round(((decoded.width * decoded.height) / 1_000_000) * 10) / 10;
+  const metadata: MediaMetadata = {
+    ...preMeta,
+    width: decoded.width,
+    height: decoded.height,
+    isHighRes: decoded.width * decoded.height > 16_000_000,
+    notices: [...preMeta.notices],
+  };
+
+  if (wantDisplayP3 && decoded.actualSpace === 'display-p3') {
+    metadata.notices.unshift('已启用 Display P3 广色域端到端解码与渲染管线（未裁剪至 sRGB）。');
+  }
+
   if (decodePath === 'libheif-wasm') {
     metadata.notices.unshift('已通过本地 libheif WASM 引擎完成 HEIC 解码（纯前端，未上传文件）。');
   } else if (decodePath === 'libraw-wasm' && rawExtraMeta) {
@@ -220,28 +284,84 @@ export async function decodeImageFile(
     );
   }
 
-  // Adaptive proxy size for high-MP mobile files
+  // Adaptive proxy size for high-MP mobile files (preserving Display P3 canvas color space!)
   const effectiveProxyEdge = metadata.isHighRes ? Math.min(proxyMaxEdge, 1600) : proxyMaxEdge;
-  const proxy = createScaledCanvas(decoded.canvas, decoded.width, decoded.height, effectiveProxyEdge);
+  const proxy = createScaledCanvas(
+    decoded.canvas,
+    decoded.width,
+    decoded.height,
+    effectiveProxyEdge,
+    decoded.actualSpace === 'display-p3',
+  );
+
+  // Memory protection for 24MP / 48MP mobile photos (>12MP):
+  // Release the huge uncompressed RGBA canvas immediately and re-decode from blob on export!
+  const shouldReleaseOriginal = decoded.width * decoded.height > RESIDENT_ORIGINAL_MAX_PIXELS;
+  let residentOriginal: HTMLCanvasElement | null = decoded.canvas;
+  if (shouldReleaseOriginal) {
+    decoded.canvas.width = 0;
+    decoded.canvas.height = 0;
+    residentOriginal = null;
+    metadata.notices.push(
+      `已启用高像素内存保护（${megapixels}MP）：编辑期仅驻留代理画布，导出时按需全分辨率分块解码并即时释放内存。`,
+    );
+  }
 
   return {
-    originalCanvas: decoded.canvas,
+    originalCanvas: residentOriginal,
     proxyCanvas: proxy.canvas,
     originalWidth: decoded.width,
     originalHeight: decoded.height,
     proxyWidth: proxy.width,
     proxyHeight: proxy.height,
     decodePath,
+    canvasColorSpace: proxy.actualSpace,
+    originalReleasedForMemory: shouldReleaseOriginal,
     metadata,
     blob,
   };
 }
 
+/**
+ * Returns a full-resolution canvas for tiled export.
+ * If the >12MP full-res canvas was released for mobile RAM safety, re-decodes on demand from the original Blob
+ * and marks `shouldRelease: true` so the caller frees it immediately after export completes.
+ */
+export async function acquireFullResolutionCanvas(
+  media: DecodedMedia,
+  onProgress?: (stage: string) => void,
+): Promise<{ canvas: HTMLCanvasElement; shouldRelease: boolean }> {
+  if (media.originalCanvas && media.originalCanvas.width > 0 && media.originalCanvas.height > 0) {
+    return { canvas: media.originalCanvas, shouldRelease: false };
+  }
+
+  onProgress?.(`正在按需解码全分辨率原图（${media.originalWidth}×${media.originalHeight}）...`);
+  const wantDisplayP3 = media.canvasColorSpace === 'display-p3' || media.metadata.colorSpace === 'display-p3';
+
+  if (media.decodePath === 'libraw-wasm') {
+    const raw = await decodeCameraRaw(media.blob, {
+      outputColorSpace: media.metadata.colorSpace === 'adobe-rgb' ? 'adobe-rgb' : 'srgb',
+      onProgress,
+    });
+    return { canvas: raw.canvas, shouldRelease: true };
+  }
+
+  if (media.decodePath === 'libheif-wasm') {
+    const heic = await decodeHeicWithWasm(media.blob, wantDisplayP3);
+    return { canvas: heic.canvas, shouldRelease: true };
+  }
+
+  const native = await decodeNative(media.blob, wantDisplayP3);
+  return { canvas: native.canvas, shouldRelease: true };
+}
+
 export function releaseDecodedMedia(media: DecodedMedia | null): void {
   if (!media) return;
   try {
-    media.originalCanvas.width = 0;
-    media.originalCanvas.height = 0;
+    if (media.originalCanvas) {
+      media.originalCanvas.width = 0;
+      media.originalCanvas.height = 0;
+    }
     media.proxyCanvas.width = 0;
     media.proxyCanvas.height = 0;
   } catch {

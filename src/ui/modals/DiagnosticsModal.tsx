@@ -241,6 +241,13 @@ export const DiagnosticsModal: React.FC = () => {
                 </span>
               </div>
               <div className="flex justify-between text-zinc-400">
+                <span>解码画布与内存模式</span>
+                <span className="font-mono text-zinc-200">
+                  {media?.canvasColorSpace === 'display-p3' ? 'Display P3 真广色域' : 'sRGB'} ·{' '}
+                  {media?.originalReleasedForMemory ? '高像素按需导出省内存' : '全分辨率常驻'}
+                </span>
+              </div>
+              <div className="flex justify-between text-zinc-400">
                 <span>HDR Gain Map</span>
                 <span className="font-mono text-zinc-200">{meta.hasHdrGainMap ? '已检出（当前 SDR 管线）' : '无'}</span>
               </div>

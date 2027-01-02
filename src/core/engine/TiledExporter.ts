@@ -142,7 +142,12 @@ export async function exportGradedImageTiled(
       tempDownscaled = document.createElement('canvas');
       tempDownscaled.width = Math.max(1, Math.round(sourceCanvas.width * s));
       tempDownscaled.height = Math.max(1, Math.round(sourceCanvas.height * s));
-      const tCtx = tempDownscaled.getContext('2d')!;
+      const tCtx = tempDownscaled.getContext('2d', {
+        colorSpace:
+          inputSpace === 'display-p3' && backend.capabilities.displayP3Canvas
+            ? 'display-p3'
+            : 'srgb',
+      })!;
       tCtx.imageSmoothingEnabled = true;
       tCtx.imageSmoothingQuality = 'high';
       tCtx.drawImage(sourceCanvas, 0, 0, tempDownscaled.width, tempDownscaled.height);
@@ -163,12 +168,15 @@ export async function exportGradedImageTiled(
     );
     const refScale = Math.max(1, Math.max(targetW, targetH) / 1600);
     const spatialActive = hasSpatialFilters(adjustments);
-    // Halo overlap guarantees zero tile boundary seams across Clarity/Texture/Dehaze/Denoise/Sharpness
-    const haloPx = spatialActive
-      ? Math.min(64, Math.ceil(24 * refScale))
-      : adjustments.details.sharpness > 0
-        ? Math.min(24, Math.ceil(8 * refScale))
-        : 0;
+    const bloomActive = (adjustments.details.bloom ?? 0) > 1e-4;
+    // Halo overlap guarantees zero tile boundary seams across Clarity/Texture/Dehaze/Denoise/Bloom/Sharpness
+    const haloPx = bloomActive
+      ? Math.min(96, Math.ceil(48 * refScale))
+      : spatialActive
+        ? Math.min(64, Math.ceil(24 * refScale))
+        : adjustments.details.sharpness > 0
+          ? Math.min(24, Math.ceil(8 * refScale))
+          : 0;
 
     const cols = Math.ceil(targetW / tileSize);
     const rows = Math.ceil(targetH / tileSize);

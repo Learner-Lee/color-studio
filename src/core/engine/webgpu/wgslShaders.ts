@@ -25,7 +25,7 @@ struct GradingUniforms {
   lutMeta: vec4<f32>,          // (lutStrength, bypassGrade, showClipping, sharpness)
   lutDomainMin: vec4<f32>,     // (r, g, b, vignette)
   lutDomainMax: vec4<f32>,     // (r, g, b, grain)
-  extra: vec4<f32>,            // (grainSize, inputProfile, 0, 0)
+  extra: vec4<f32>,            // (grainSize, inputProfile, filmicShoulder, shadowToe)
 };
 
 @group(0) @binding(0) var<uniform> u: GradingUniforms;
@@ -393,6 +393,35 @@ fn valueNoise(p: vec2<f32>) -> f32 {
   );
 }
 
+fn softGamutCompressLinear(c: vec3<f32>) -> vec3<f32> {
+  if (all(c >= vec3<f32>(0.0)) && all(c <= vec3<f32>(1.0))) { return c; }
+  let lab = linearSrgbToOklab(c);
+  if (lab.x <= 0.0) { return vec3<f32>(0.0); }
+  if (lab.x >= 1.0) { return vec3<f32>(1.0); }
+  var lo = 0.0;
+  var hi = 1.0;
+  for (var i = 0; i < 8; i++) {
+    let mid = 0.5 * (lo + hi);
+    let rgb = oklabToLinearSrgb(vec3<f32>(lab.x, lab.y * mid, lab.z * mid));
+    if (all(rgb >= vec3<f32>(0.0)) && all(rgb <= vec3<f32>(1.0))) { lo = mid; }
+    else { hi = mid; }
+  }
+  return clamp(oklabToLinearSrgb(vec3<f32>(lab.x, lab.y * lo, lab.z * lo)), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+fn workingToLinearSrgb(workingColor: vec3<f32>, inCS: i32) -> vec3<f32> {
+  let linWork = select(srgbToLinear(workingColor), adobeToLinear(workingColor), inCS == 2);
+  if (inCS == 1) { return linearP3ToSrgb(linWork); }
+  if (inCS == 2) { return linearAdobeToSrgb(linWork); }
+  return linWork;
+}
+
+fn linearSrgbToWorking(linSrgb: vec3<f32>, inCS: i32) -> vec3<f32> {
+  if (inCS == 1) { return clamp(linearToSrgb(softGamutCompressLinear(linearSrgbToP3(linSrgb))), vec3<f32>(0.0), vec3<f32>(1.0)); }
+  if (inCS == 2) { return clamp(linearToAdobe(softGamutCompressLinear(linearSrgbToAdobe(linSrgb))), vec3<f32>(0.0), vec3<f32>(1.0)); }
+  return clamp(linearToSrgb(softGamutCompressLinear(linSrgb)), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
 fn applyOutputAndProof(workingColor: vec3<f32>, outOfGamut: ptr<function, bool>) -> vec3<f32> {
   *outOfGamut = false;
   let inCS = i32(round(u.colorMgmt.x));
@@ -400,10 +429,7 @@ fn applyOutputAndProof(workingColor: vec3<f32>, outOfGamut: ptr<function, bool>)
   let proof = i32(round(u.colorMgmt.z));
 
   if (proof > 0) {
-    let linWork = select(srgbToLinear(workingColor), adobeToLinear(workingColor), inCS == 2);
-    var linSrgb = linWork;
-    if (inCS == 1) { linSrgb = linearP3ToSrgb(linWork); }
-    else if (inCS == 2) { linSrgb = linearAdobeToSrgb(linWork); }
+    let linSrgb = workingToLinearSrgb(workingColor, inCS);
 
     var targetLin = linSrgb;
     if (proof == 2) { targetLin = linearSrgbToP3(linSrgb); }
@@ -412,26 +438,22 @@ fn applyOutputAndProof(workingColor: vec3<f32>, outOfGamut: ptr<function, bool>)
     if (any(targetLin < vec3<f32>(-0.002)) || any(targetLin > vec3<f32>(1.002))) {
       *outOfGamut = true;
     }
-    let clipped = clamp(targetLin, vec3<f32>(0.0), vec3<f32>(1.0));
+    let clipped = softGamutCompressLinear(targetLin);
     var backSrgb = clipped;
     if (proof == 2) { backSrgb = linearP3ToSrgb(clipped); }
     else if (proof == 3) { backSrgb = linearAdobeToSrgb(clipped); }
 
-    if (outCS == 1) { return clamp(linearToSrgb(linearSrgbToP3(backSrgb)), vec3<f32>(0.0), vec3<f32>(1.0)); }
-    if (outCS == 2) { return clamp(linearToAdobe(linearSrgbToAdobe(backSrgb)), vec3<f32>(0.0), vec3<f32>(1.0)); }
-    return clamp(linearToSrgb(backSrgb), vec3<f32>(0.0), vec3<f32>(1.0));
+    if (outCS == 1) { return clamp(linearToSrgb(softGamutCompressLinear(linearSrgbToP3(backSrgb))), vec3<f32>(0.0), vec3<f32>(1.0)); }
+    if (outCS == 2) { return clamp(linearToAdobe(softGamutCompressLinear(linearSrgbToAdobe(backSrgb))), vec3<f32>(0.0), vec3<f32>(1.0)); }
+    return clamp(linearToSrgb(softGamutCompressLinear(backSrgb)), vec3<f32>(0.0), vec3<f32>(1.0));
   }
 
   if (inCS == outCS) { return clamp(workingColor, vec3<f32>(0.0), vec3<f32>(1.0)); }
 
-  let linIn = select(srgbToLinear(workingColor), adobeToLinear(workingColor), inCS == 2);
-  var linSrgb = linIn;
-  if (inCS == 1) { linSrgb = linearP3ToSrgb(linIn); }
-  else if (inCS == 2) { linSrgb = linearAdobeToSrgb(linIn); }
-
-  if (outCS == 1) { return clamp(linearToSrgb(linearSrgbToP3(linSrgb)), vec3<f32>(0.0), vec3<f32>(1.0)); }
-  if (outCS == 2) { return clamp(linearToAdobe(linearSrgbToAdobe(linSrgb)), vec3<f32>(0.0), vec3<f32>(1.0)); }
-  return clamp(linearToSrgb(linSrgb), vec3<f32>(0.0), vec3<f32>(1.0));
+  let linSrgb = workingToLinearSrgb(workingColor, inCS);
+  if (outCS == 1) { return clamp(linearToSrgb(softGamutCompressLinear(linearSrgbToP3(linSrgb))), vec3<f32>(0.0), vec3<f32>(1.0)); }
+  if (outCS == 2) { return clamp(linearToAdobe(softGamutCompressLinear(linearSrgbToAdobe(linSrgb))), vec3<f32>(0.0), vec3<f32>(1.0)); }
+  return clamp(linearToSrgb(softGamutCompressLinear(linSrgb)), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
 @fragment
@@ -448,6 +470,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
   let inCS = i32(round(u.colorMgmt.x));
   let inputProfile = i32(round(u.extra.y));
+  let filmicShoulder = u.extra.z;
+  let shadowToe = u.extra.w;
   let exposureEv = u.lightA.y;
   let contrast = u.lightA.z;
   let highlights = u.lightA.w;
@@ -465,7 +489,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     inputProfile > 0 ||
     abs(exposureEv) > 1e-4 || abs(temperature) > 1e-4 || abs(tint) > 1e-4 ||
     abs(highlights) > 1e-4 || abs(shadows) > 1e-4 || abs(whites) > 1e-4 ||
-    abs(blacks) > 1e-4 || abs(brilliance) > 1e-4;
+    abs(blacks) > 1e-4 || abs(brilliance) > 1e-4 ||
+    filmicShoulder > 1e-4 || shadowToe > 1e-4;
 
   var srgb = origSrgb;
 
@@ -513,6 +538,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
       let peakProtect = smoothstep(0.68, 1.05, yPer);
       targetY += brilliance * (0.28 * midShadow - 0.14 * peakProtect);
     }
+    if (shadowToe > 1e-4 && targetY > 0.0 && targetY < 0.45) {
+      let uToe = clamp(targetY / 0.45, 0.0, 1.0);
+      let toeWeight = pow(1.0 - uToe, 1.35);
+      targetY = max(0.0, targetY * (1.0 - shadowToe * 0.48 * toeWeight));
+    }
 
     targetY = max(targetY, 0.0);
     let newYLin = pow(targetY, 2.2);
@@ -520,6 +550,23 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
       lin *= newYLin / yLin;
     } else if (newYLin > 1e-5) {
       lin += vec3<f32>(newYLin);
+    }
+
+    if (filmicShoulder > 1e-4) {
+      let fy = max(luma709(lin), 0.0);
+      let driver = max(fy, max(max(lin.r, lin.g), lin.b));
+      let knee = 0.42;
+      if (driver > knee) {
+        let excess = driver - knee;
+        let maxRoll = 1.0 - knee;
+        let k = filmicShoulder * 1.35;
+        let targetDriver = knee + (maxRoll * excess) / (maxRoll + excess * k);
+        lin *= targetDriver / max(driver, 1e-6);
+        let newY = max(luma709(lin), 0.0);
+        let desatT = clamp((targetDriver - 0.55) / 0.45, 0.0, 1.0);
+        let desat = desatT * desatT * filmicShoulder * 0.42;
+        lin = mix(lin, vec3<f32>(newY), desat);
+      }
     }
 
     var softLin = lin;
@@ -550,7 +597,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   }
 
   if (abs(vibrance) > 1e-4 || abs(saturation) > 1e-4) {
-    var lab = linearSrgbToOklab(srgbToLinear(srgb));
+    var lab = linearSrgbToOklab(workingToLinearSrgb(srgb, inCS));
     let chroma = length(lab.yz);
     let hueRad = atan2(lab.z, lab.y);
     var chromaScale = 1.0;
@@ -567,7 +614,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     }
     lab.y *= chromaScale;
     lab.z *= chromaScale;
-    srgb = clamp(linearToSrgb(oklabToLinearSrgb(lab)), vec3<f32>(0.0), vec3<f32>(1.0));
+    srgb = linearSrgbToWorking(oklabToLinearSrgb(lab), inCS);
   }
 
   if (u.colorB.y > 0.5) {
@@ -703,7 +750,7 @@ export const BILATERAL_DENOISE_WGSL = /* wgsl */ `
 struct DenoiseUniforms {
   texelStep: vec2<f32>,
   denoise: f32,
-  _pad: f32,
+  colorDenoise: f32,
 };
 
 @group(0) @binding(0) var<uniform> u: DenoiseUniforms;
@@ -728,40 +775,67 @@ fn vs_main(@builtin(vertex_index) idx: u32) -> VsOut {
   return out;
 }
 
+fn luma709d(c: vec3<f32>) -> f32 { return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722)); }
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   let centerSample = textureSampleLevel(uInputTex, uSampler, in.uv, 0.0);
-  if (u.denoise <= 1e-4) { return centerSample; }
+  if (u.denoise <= 1e-4 && u.colorDenoise <= 1e-4) { return centerSample; }
 
   let center = centerSample.rgb;
-  let sigmaSpace = mix(1.0, 2.2, u.denoise);
+  let centerY = luma709d(center);
+  let sigmaSpace = mix(1.0, 2.2, max(u.denoise, u.colorDenoise));
   let sigmaRange = mix(0.035, 0.22, u.denoise);
+  let sigmaChromaY = mix(0.045, 0.16, u.colorDenoise);
   let inv2Space = 1.0 / (2.0 * sigmaSpace * sigmaSpace);
   let inv2Range = 1.0 / (2.0 * sigmaRange * sigmaRange);
+  let inv2ChromaY = 1.0 / (2.0 * sigmaChromaY * sigmaChromaY);
 
   var sum = vec3<f32>(0.0);
   var wSum = 0.0;
+  var chromaSum = vec3<f32>(0.0);
+  var cwSum = 0.0;
   for (var dy = -2; dy <= 2; dy++) {
     for (var dx = -2; dx <= 2; dx++) {
       let off = vec2<f32>(f32(dx), f32(dy)) * u.texelStep;
       let c = textureSampleLevel(uInputTex, uSampler, clamp(in.uv + off, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
       let dSpace2 = f32(dx * dx + dy * dy);
-      let diff = c - center;
-      let dRange2 = dot(diff, diff);
-      let w = exp(-dSpace2 * inv2Space - dRange2 * inv2Range);
-      sum += c * w;
-      wSum += w;
+      if (u.denoise > 1e-4) {
+        let diff = c - center;
+        let dRange2 = dot(diff, diff);
+        let w = exp(-dSpace2 * inv2Space - dRange2 * inv2Range);
+        sum += c * w;
+        wSum += w;
+      }
+      if (u.colorDenoise > 1e-4) {
+        let cy = luma709d(c);
+        let dy2 = (cy - centerY) * (cy - centerY);
+        let cw = exp(-dSpace2 * inv2Space - dy2 * inv2ChromaY);
+        chromaSum += (c - vec3<f32>(cy)) * cw;
+        cwSum += cw;
+      }
     }
   }
-  let denoised = sum / max(wSum, 1e-5);
-  return vec4<f32>(mix(center, denoised, clamp(u.denoise * 0.92, 0.0, 0.95)), centerSample.a);
+  var result = center;
+  if (u.denoise > 1e-4) {
+    let denoised = sum / max(wSum, 1e-5);
+    result = mix(result, denoised, clamp(u.denoise * 0.92, 0.0, 0.95));
+  }
+  if (u.colorDenoise > 1e-4) {
+    let resY = luma709d(result);
+    let smoothChroma = chromaSum / max(cwSum, 1e-5);
+    let colorCleaned = clamp(vec3<f32>(resY) + smoothChroma, vec3<f32>(0.0), vec3<f32>(1.0));
+    result = mix(result, colorCleaned, clamp(u.colorDenoise * 0.92, 0.0, 0.95));
+  }
+  return vec4<f32>(result, centerSample.a);
 }
 `;
 
 export const SEPARABLE_BLUR_WGSL = /* wgsl */ `
 struct BlurUniforms {
   directionStep: vec2<f32>,
-  _pad: vec2<f32>,
+  extractBright: f32,
+  _pad: f32,
 };
 
 @group(0) @binding(0) var<uniform> u: BlurUniforms;
@@ -786,14 +860,24 @@ fn vs_main(@builtin(vertex_index) idx: u32) -> VsOut {
   return out;
 }
 
+fn sampleTap(uv: vec2<f32>) -> vec4<f32> {
+  let s = textureSampleLevel(uInputTex, uSampler, clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
+  if (u.extractBright > 0.5) {
+    let y = dot(s.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let mask = smoothstep(0.66, 0.98, y);
+    return vec4<f32>(s.rgb * mask * mask, s.a);
+  }
+  return s;
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   var weights = array<f32, 5>(0.227027027, 0.194594595, 0.121621622, 0.054054054, 0.016216216);
-  var acc = textureSampleLevel(uInputTex, uSampler, in.uv, 0.0) * weights[0];
+  var acc = sampleTap(in.uv) * weights[0];
   for (var i = 1; i <= 4; i++) {
     let off = u.directionStep * f32(i);
-    acc += textureSampleLevel(uInputTex, uSampler, clamp(in.uv + off, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0) * weights[i];
-    acc += textureSampleLevel(uInputTex, uSampler, clamp(in.uv - off, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0) * weights[i];
+    acc += sampleTap(in.uv + off) * weights[i];
+    acc += sampleTap(in.uv - off) * weights[i];
   }
   return acc;
 }
@@ -806,7 +890,8 @@ struct CompositeUniforms {
   spatialA: vec4<f32>,  // (clarity, texture, dehaze, refScale)
   spatialB: vec4<f32>,  // (sharpness, vignette, grain, grainSize)
   colorMgmt: vec4<f32>, // (inputCS, outputCS, softProof, showGamutWarning)
-  flags: vec4<f32>,     // (masterStrength, showClipping, 0, 0)
+  flags: vec4<f32>,     // (masterStrength, showClipping, localContrast, antiOversharpen)
+  optical: vec4<f32>,   // (bloom, 0, 0, 0)
 };
 
 @group(0) @binding(0) var<uniform> u: CompositeUniforms;
@@ -815,6 +900,7 @@ struct CompositeUniforms {
 @group(0) @binding(3) var uBaseTex: texture_2d<f32>;
 @group(0) @binding(4) var uFineBlurTex: texture_2d<f32>;
 @group(0) @binding(5) var uWideBlurTex: texture_2d<f32>;
+@group(0) @binding(6) var uBloomTex: texture_2d<f32>;
 
 struct VsOut {
   @builtin(position) pos: vec4<f32>,
@@ -862,6 +948,48 @@ fn valueNoise(p: vec2<f32>) -> f32 {
   return mix(mix(hash12(i), hash12(i + vec2<f32>(1.0, 0.0)), u2.x), mix(hash12(i + vec2<f32>(0.0, 1.0)), hash12(i + vec2<f32>(1.0, 1.0)), u2.x), u2.y);
 }
 
+fn linearSrgbToOklabComp(c: vec3<f32>) -> vec3<f32> {
+  let l = 0.4122214708 * c.r + 0.5363325363 * c.g + 0.0514459929 * c.b;
+  let m = 0.2119034982 * c.r + 0.6806995451 * c.g + 0.1073969566 * c.b;
+  let s = 0.0883024619 * c.r + 0.2817188376 * c.g + 0.6299787005 * c.b;
+  let l_ = pow(max(l, 0.0), 1.0 / 3.0);
+  let m_ = pow(max(m, 0.0), 1.0 / 3.0);
+  let s_ = pow(max(s, 0.0), 1.0 / 3.0);
+  return vec3<f32>(
+    0.2104542553 * l_ + 0.7936177850 * m_ - 0.0040720468 * s_,
+    1.9779984951 * l_ - 2.4285922050 * m_ + 0.4505937099 * s_,
+    0.0259040371 * l_ + 0.7827717662 * m_ - 0.8086757660 * s_
+  );
+}
+fn oklabToLinearSrgbComp(lab: vec3<f32>) -> vec3<f32> {
+  let l_ = lab.x + 0.3963377774 * lab.y + 0.2158037573 * lab.z;
+  let m_ = lab.x - 0.1055613458 * lab.y - 0.0638541728 * lab.z;
+  let s_ = lab.x - 0.0894841775 * lab.y - 1.2914855480 * lab.z;
+  let l = l_ * l_ * l_;
+  let m = m_ * m_ * m_;
+  let s = s_ * s_ * s_;
+  return vec3<f32>(
+    4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+    -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+    -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s
+  );
+}
+fn softGamutCompressLinear(c: vec3<f32>) -> vec3<f32> {
+  if (all(c >= vec3<f32>(0.0)) && all(c <= vec3<f32>(1.0))) { return c; }
+  let lab = linearSrgbToOklabComp(c);
+  if (lab.x <= 0.0) { return vec3<f32>(0.0); }
+  if (lab.x >= 1.0) { return vec3<f32>(1.0); }
+  var lo = 0.0;
+  var hi = 1.0;
+  for (var i = 0; i < 8; i++) {
+    let mid = 0.5 * (lo + hi);
+    let rgb = oklabToLinearSrgbComp(vec3<f32>(lab.x, lab.y * mid, lab.z * mid));
+    if (all(rgb >= vec3<f32>(0.0)) && all(rgb <= vec3<f32>(1.0))) { lo = mid; }
+    else { hi = mid; }
+  }
+  return clamp(oklabToLinearSrgbComp(vec3<f32>(lab.x, lab.y * lo, lab.z * lo)), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
 fn applyOutputAndProof(workingColor: vec3<f32>, outOfGamut: ptr<function, bool>) -> vec3<f32> {
   *outOfGamut = false;
   let inCS = i32(round(u.colorMgmt.x));
@@ -874,20 +1002,20 @@ fn applyOutputAndProof(workingColor: vec3<f32>, outOfGamut: ptr<function, bool>)
     var targetLin = linSrgb;
     if (proof == 2) { targetLin = linearSrgbToP3(linSrgb); } else if (proof == 3) { targetLin = linearSrgbToAdobe(linSrgb); }
     if (any(targetLin < vec3<f32>(-0.002)) || any(targetLin > vec3<f32>(1.002))) { *outOfGamut = true; }
-    let clipped = clamp(targetLin, vec3<f32>(0.0), vec3<f32>(1.0));
+    let clipped = softGamutCompressLinear(targetLin);
     var backSrgb = clipped;
     if (proof == 2) { backSrgb = linearP3ToSrgb(clipped); } else if (proof == 3) { backSrgb = linearAdobeToSrgb(clipped); }
-    if (outCS == 1) { return clamp(linearToSrgb(linearSrgbToP3(backSrgb)), vec3<f32>(0.0), vec3<f32>(1.0)); }
-    if (outCS == 2) { return clamp(linearToAdobe(linearSrgbToAdobe(backSrgb)), vec3<f32>(0.0), vec3<f32>(1.0)); }
-    return clamp(linearToSrgb(backSrgb), vec3<f32>(0.0), vec3<f32>(1.0));
+    if (outCS == 1) { return clamp(linearToSrgb(softGamutCompressLinear(linearSrgbToP3(backSrgb))), vec3<f32>(0.0), vec3<f32>(1.0)); }
+    if (outCS == 2) { return clamp(linearToAdobe(softGamutCompressLinear(linearSrgbToAdobe(backSrgb))), vec3<f32>(0.0), vec3<f32>(1.0)); }
+    return clamp(linearToSrgb(softGamutCompressLinear(backSrgb)), vec3<f32>(0.0), vec3<f32>(1.0));
   }
   if (inCS == outCS) { return clamp(workingColor, vec3<f32>(0.0), vec3<f32>(1.0)); }
   let linIn = select(srgbToLinear(workingColor), adobeToLinear(workingColor), inCS == 2);
   var linSrgb = linIn;
   if (inCS == 1) { linSrgb = linearP3ToSrgb(linIn); } else if (inCS == 2) { linSrgb = linearAdobeToSrgb(linIn); }
-  if (outCS == 1) { return clamp(linearToSrgb(linearSrgbToP3(linSrgb)), vec3<f32>(0.0), vec3<f32>(1.0)); }
-  if (outCS == 2) { return clamp(linearToAdobe(linearSrgbToAdobe(linSrgb)), vec3<f32>(0.0), vec3<f32>(1.0)); }
-  return clamp(linearToSrgb(linSrgb), vec3<f32>(0.0), vec3<f32>(1.0));
+  if (outCS == 1) { return clamp(linearToSrgb(softGamutCompressLinear(linearSrgbToP3(linSrgb))), vec3<f32>(0.0), vec3<f32>(1.0)); }
+  if (outCS == 2) { return clamp(linearToAdobe(softGamutCompressLinear(linearSrgbToAdobe(linSrgb))), vec3<f32>(0.0), vec3<f32>(1.0)); }
+  return clamp(linearToSrgb(softGamutCompressLinear(linSrgb)), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
 @fragment
@@ -923,11 +1051,22 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     }
   }
 
-  if (abs(texAmt) > 1e-4 || abs(clarity) > 1e-4) {
+  let localContrast = u.flags.z;
+  let antiOversharpen = u.flags.w;
+  let bloomAmt = u.optical.x;
+
+  if (abs(texAmt) > 1e-4 || abs(clarity) > 1e-4 || abs(localContrast) > 1e-4 || antiOversharpen > 1e-4) {
     let fineY = luma709(textureSampleLevel(uFineBlurTex, uSampler, in.uv, 0.0).rgb);
     let wideY = luma709(textureSampleLevel(uWideBlurTex, uSampler, in.uv, 0.0).rgb);
-    let baseY = luma709(col);
+    var baseY = luma709(col);
     let midWeight = 0.2 + 0.8 * sin(clamp(baseY, 0.0, 1.0) * 3.14159265);
+    if (antiOversharpen > 1e-4) {
+      let hf = baseY - fineY;
+      let excessRing = max(0.0, abs(hf) - 0.014);
+      let damp = sign(hf) * min(excessRing * 0.72, 0.14) * antiOversharpen;
+      col = clamp(col - vec3<f32>(damp), vec3<f32>(0.0), vec3<f32>(1.0));
+      baseY = luma709(col);
+    }
     if (abs(texAmt) > 1e-4) {
       let texDelta = clamp((baseY - fineY) * texAmt * 1.45, -0.22, 0.22) * (0.35 + 0.65 * midWeight);
       col = clamp(col + vec3<f32>(texDelta), vec3<f32>(0.0), vec3<f32>(1.0));
@@ -936,6 +1075,16 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
       let clarDelta = clamp((fineY - wideY) * clarity * 1.65, -0.28, 0.28) * midWeight;
       col = clamp(col + vec3<f32>(clarDelta), vec3<f32>(0.0), vec3<f32>(1.0));
     }
+    if (abs(localContrast) > 1e-4) {
+      let lcDelta = clamp((baseY - wideY) * localContrast * 0.85, -0.22, 0.22) * midWeight;
+      col = clamp(col + vec3<f32>(lcDelta), vec3<f32>(0.0), vec3<f32>(1.0));
+    }
+  }
+
+  if (bloomAmt > 1e-4) {
+    let bloomCol = textureSampleLevel(uBloomTex, uSampler, in.uv, 0.0).rgb;
+    let glow = bloomCol * vec3<f32>(1.04, 1.0, 0.94) * (bloomAmt * 0.55);
+    col = clamp(col + glow * (vec3<f32>(1.0) - col * 0.85), vec3<f32>(0.0), vec3<f32>(1.0));
   }
 
   let sharpness = u.spatialB.x;

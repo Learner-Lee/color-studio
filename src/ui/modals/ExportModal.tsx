@@ -15,6 +15,7 @@ import {
   VideoExportResult,
 } from '../../core/engine/VideoExporter';
 import { canNativeShareFile, shareOrDownloadFile } from '../../core/media/aiHandoff';
+import { acquireFullResolutionCanvas } from '../../core/media/decoder';
 import { useStudioStore } from '../../store/useStudioStore';
 
 const SIZE_OPTIONS: Array<{ label: string; maxEdge: number | null }> = [
@@ -198,28 +199,40 @@ export const ExportModal: React.FC = () => {
         ? { ...media.metadata, colorSpace: inputColorSpaceOverride }
         : media.metadata;
 
-      const res = await exportGradedImageTiled(
-        media.originalCanvas,
-        adjustments,
-        transform,
-        activeLut,
-        effectiveMeta,
-        {
-          format,
-          bitDepth: format === 'image/png' ? bitDepth : 8,
-          outputColorSpace: effectiveOutputSpace,
-          quality: quality / 100,
-          maxEdge,
-          preserveExif,
-          stripGps,
-          preserveIcc,
-          signal: controller.signal,
-          onProgress: (p, msg) => {
-            setProgress(p);
-            setStageText(msg);
+      const fullSource = await acquireFullResolutionCanvas(media, (stage) => {
+        setStageText(stage);
+      });
+
+      let res: ExportResult;
+      try {
+        res = await exportGradedImageTiled(
+          fullSource.canvas,
+          adjustments,
+          transform,
+          activeLut,
+          effectiveMeta,
+          {
+            format,
+            bitDepth: format === 'image/png' ? bitDepth : 8,
+            outputColorSpace: effectiveOutputSpace,
+            quality: quality / 100,
+            maxEdge,
+            preserveExif,
+            stripGps,
+            preserveIcc,
+            signal: controller.signal,
+            onProgress: (p, msg) => {
+              setProgress(p);
+              setStageText(msg);
+            },
           },
-        },
-      );
+        );
+      } finally {
+        if (fullSource.shouldRelease) {
+          fullSource.canvas.width = 0;
+          fullSource.canvas.height = 0;
+        }
+      }
       setResult(res);
       pushToast(
         'success',

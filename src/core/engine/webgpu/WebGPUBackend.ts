@@ -327,7 +327,10 @@ export class WebGPUBackend implements RenderBackend {
     } else {
       this.device.queue.copyExternalImageToTexture(
         { source: source as GPUCopyExternalImageSource, flipY: false },
-        { texture: this.sourceTex },
+        {
+          texture: this.sourceTex,
+          colorSpace: colorSpace === 'display-p3' ? 'display-p3' : 'srgb',
+        },
         [width, height],
       );
     }
@@ -487,11 +490,11 @@ export class WebGPUBackend implements RenderBackend {
     // lutDomainMax + grain
     const dMax = useLut && lutToUse ? lutToUse.domainMax : [1, 1, 1];
     f[o++] = dMax[0]; f[o++] = dMax[1]; f[o++] = dMax[2]; f[o++] = adjustments.details.grain / 100;
-    // extra: (grainSize, inputProfile, 0, 0)
+    // extra: (grainSize, inputProfile, filmicShoulder, shadowToe)
     f[o++] = adjustments.details.grain_size / 100;
     f[o++] = inputProfileToShaderIndex(adjustments.input_profile);
-    f[o++] = 0;
-    f[o++] = 0;
+    f[o++] = (adjustments.tone?.filmic_shoulder ?? 0) / 100;
+    f[o++] = (adjustments.tone?.shadow_toe ?? 0) / 100;
 
     return { buffer: f, useLut };
   }
@@ -662,16 +665,17 @@ export class WebGPUBackend implements RenderBackend {
       pass.end();
     }
 
-    // Pass 2A: Bilateral Denoise (optional)
+    // Pass 2A: Bilateral Luminance & Chrominance Denoise (optional)
     let activeBase = baseTex;
-    if (adjustments.details.denoise > 0) {
+    const colorDenoiseVal = adjustments.details.color_denoise ?? 0;
+    if (adjustments.details.denoise > 0 || colorDenoiseVal > 0) {
       const denoiseTex = mkTex16();
       const uBuf = this.createUniformBuf(
         new Float32Array([
           (1.2 * refScale) / Math.max(1, targetW),
           (1.2 * refScale) / Math.max(1, targetH),
           adjustments.details.denoise / 100,
-          0,
+          colorDenoiseVal / 100,
         ]),
       );
       tempResources.push(uBuf);
@@ -693,54 +697,79 @@ export class WebGPUBackend implements RenderBackend {
       activeBase = denoiseTex;
     }
 
-    // Pass 2B: Separable Gaussian Blurs (Fine + Wide)
+    // Pass 2B: Separable Gaussian Blurs (Fine, Wide & Optical Bloom)
+    const localContrastVal = adjustments.tone?.local_contrast ?? 0;
+    const antiOversharpenVal = adjustments.details.anti_oversharpen ?? 0;
+    const bloomVal = adjustments.details.bloom ?? 0;
+    const needBlur =
+      Math.abs(adjustments.details.texture) > 1e-4 ||
+      Math.abs(adjustments.details.clarity) > 1e-4 ||
+      Math.abs(localContrastVal) > 1e-4 ||
+      antiOversharpenVal > 1e-4;
     let fineTex = activeBase;
     let wideTex = activeBase;
-    if (Math.abs(adjustments.details.texture) > 1e-4 || Math.abs(adjustments.details.clarity) > 1e-4) {
+    let bloomTex = activeBase;
+
+    const runBlur = (
+      src: GPUTexture,
+      tempTex: GPUTexture,
+      dst: GPUTexture,
+      radius: number,
+      extractBright = false,
+    ) => {
+      const uH = this.createUniformBuf(
+        new Float32Array([radius / Math.max(1, targetW), 0, extractBright ? 1 : 0, 0]),
+      );
+      const uV = this.createUniformBuf(new Float32Array([0, radius / Math.max(1, targetH), 0, 0]));
+      tempResources.push(uH, uV);
+
+      const bgH = this.device.createBindGroup({
+        layout: this.blurPipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: { buffer: uH } },
+          { binding: 1, resource: this.sampler },
+          { binding: 2, resource: src.createView() },
+        ],
+      });
+      const passH = encoder.beginRenderPass({
+        colorAttachments: [{ view: tempTex.createView(), loadOp: 'clear', storeOp: 'store' }],
+      });
+      passH.setPipeline(this.blurPipeline);
+      passH.setBindGroup(0, bgH);
+      passH.draw(6);
+      passH.end();
+
+      const bgV = this.device.createBindGroup({
+        layout: this.blurPipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: { buffer: uV } },
+          { binding: 1, resource: this.sampler },
+          { binding: 2, resource: tempTex.createView() },
+        ],
+      });
+      const passV = encoder.beginRenderPass({
+        colorAttachments: [{ view: dst.createView(), loadOp: 'clear', storeOp: 'store' }],
+      });
+      passV.setPipeline(this.blurPipeline);
+      passV.setBindGroup(0, bgV);
+      passV.draw(6);
+      passV.end();
+    };
+
+    if (needBlur || bloomVal > 1e-4) {
       const tempTex = mkTex16();
-      fineTex = mkTex16();
-      wideTex = mkTex16();
-
-      const runBlur = (src: GPUTexture, dst: GPUTexture, radius: number) => {
-        const uH = this.createUniformBuf(new Float32Array([radius / Math.max(1, targetW), 0, 0, 0]));
-        const uV = this.createUniformBuf(new Float32Array([0, radius / Math.max(1, targetH), 0, 0]));
-        tempResources.push(uH, uV);
-
-        const bgH = this.device.createBindGroup({
-          layout: this.blurPipeline.getBindGroupLayout(0),
-          entries: [
-            { binding: 0, resource: { buffer: uH } },
-            { binding: 1, resource: this.sampler },
-            { binding: 2, resource: src.createView() },
-          ],
-        });
-        const passH = encoder.beginRenderPass({
-          colorAttachments: [{ view: tempTex.createView(), loadOp: 'clear', storeOp: 'store' }],
-        });
-        passH.setPipeline(this.blurPipeline);
-        passH.setBindGroup(0, bgH);
-        passH.draw(6);
-        passH.end();
-
-        const bgV = this.device.createBindGroup({
-          layout: this.blurPipeline.getBindGroupLayout(0),
-          entries: [
-            { binding: 0, resource: { buffer: uV } },
-            { binding: 1, resource: this.sampler },
-            { binding: 2, resource: tempTex.createView() },
-          ],
-        });
-        const passV = encoder.beginRenderPass({
-          colorAttachments: [{ view: dst.createView(), loadOp: 'clear', storeOp: 'store' }],
-        });
-        passV.setPipeline(this.blurPipeline);
-        passV.setBindGroup(0, bgV);
-        passV.draw(6);
-        passV.end();
-      };
-
-      runBlur(activeBase, fineTex, 1.0 * refScale);
-      runBlur(fineTex, wideTex, 3.0 * refScale);
+      if (needBlur) {
+        fineTex = mkTex16();
+        wideTex = mkTex16();
+        runBlur(activeBase, tempTex, fineTex, 1.0 * refScale, false);
+        runBlur(fineTex, tempTex, wideTex, 3.0 * refScale, false);
+      }
+      if (bloomVal > 1e-4) {
+        const bloomMid = mkTex16();
+        bloomTex = mkTex16();
+        runBlur(activeBase, tempTex, bloomMid, 4.5 * refScale, true);
+        runBlur(bloomMid, tempTex, bloomTex, 8.5 * refScale, false);
+      }
     }
 
     // Pass 3: Spatial Composite
@@ -750,7 +779,8 @@ export class WebGPUBackend implements RenderBackend {
       adjustments.details.clarity / 100, adjustments.details.texture / 100, adjustments.details.dehaze / 100, refScale,
       adjustments.details.sharpness / 100, adjustments.details.vignette / 100, adjustments.details.grain / 100, adjustments.details.grain_size / 100,
       colorSpaceToFloat(this.sourceColorSpace), colorSpaceToFloat(options.outputColorSpace), softProofToFloat(options.softProof), options.showGamutWarning ? 1 : 0,
-      adjustments.master_strength / 100, options.showClipping ? 1 : 0, 0, 0,
+      adjustments.master_strength / 100, options.showClipping ? 1 : 0, localContrastVal / 100, antiOversharpenVal / 100,
+      bloomVal / 100, 0, 0, 0,
     ]);
     const uComp = this.createUniformBuf(compUniforms);
     tempResources.push(uComp);
@@ -764,6 +794,7 @@ export class WebGPUBackend implements RenderBackend {
         { binding: 3, resource: activeBase.createView() },
         { binding: 4, resource: fineTex.createView() },
         { binding: 5, resource: wideTex.createView() },
+        { binding: 6, resource: bloomTex.createView() },
       ],
     });
 

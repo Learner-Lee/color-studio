@@ -85,6 +85,10 @@ const CGP_ENGINE_SPEC_BLOCK = `
    - blacks: -100 .. +100（黑色色阶）
    - brilliance: -100 .. +100（智能鲜明度/中暗部通透）
    - fade: 0 .. 100（胶片黑位抬升/哑光感）
+1b. tone（电影级影调与抗 Smart HDR 平坦感）：
+   - filmic_shoulder: 0 .. 100（Filmic 高光肩部滚降与自然退饱和，柔化刺眼高光）
+   - shadow_toe: 0 .. 100（自然暗部黑位扎根，修复手机 Smart HDR 暗部发灰平坦）
+   - local_contrast: -100 .. +100（宽半径立体光影层次）
 2. color（色彩与白平衡）：
    - temperature: -100 .. +100（相对色温：负偏冷蓝，正偏暖黄）
    - tint: -100 .. +100（相对色调：负偏绿，正偏洋红）
@@ -103,7 +107,10 @@ const CGP_ENGINE_SPEC_BLOCK = `
    - clarity: -100 .. +100（多 Pass 中频局部对比度，增强通透与立体感；负值柔化氛围）
    - texture: -100 .. +100（高频微纹理增强/柔化，人像磨皮可轻微负值，风光质感可正值）
    - dehaze: -100 .. +100（暗通道大气去雾：正值穿透雾霾提纯色彩，负值营造柔雾空气感）
-   - denoise: 0 .. 100（保边双边滤波降噪，夜景高 ISO 可用 15..45）
+   - denoise: 0 .. 100（保边双边滤波亮度降噪，夜景高 ISO 可用 15..45）
+   - color_denoise: 0 .. 100（色度独立降噪，消除高感彩噪而不模糊细节）
+   - anti_oversharpen: 0 .. 100（边缘感知去手机过度锐化硬边光晕，保持真实纹理）
+   - bloom: 0 .. 100（光学柔焦高光晕染/微弱胶片光晕，人像与夜景可用 8..30）
    - vignette: -100 .. +100（负值暗角，正值亮角）
    - grain: 0 .. 100（胶片颗粒强度），grain_size: 0 .. 100（颗粒粗细，默认 35）
 7. input_profile（可选，相机 Log / HDR 输入色彩转换 IDT，默认 "standard" 可省略）：
@@ -384,6 +391,14 @@ export function generateCgpJsonSchema(): Record<string, unknown> {
                     fade: num(0, 100, 0),
                   },
                 },
+                tone: {
+                  type: 'object',
+                  properties: {
+                    filmic_shoulder: num(0, 100, 0),
+                    shadow_toe: num(0, 100, 0),
+                    local_contrast: num(-100, 100, 0),
+                  },
+                },
                 color: {
                   type: 'object',
                   properties: {
@@ -434,6 +449,9 @@ export function generateCgpJsonSchema(): Record<string, unknown> {
                     texture: num(-100, 100, 0),
                     dehaze: num(-100, 100, 0),
                     denoise: num(0, 100, 0),
+                    color_denoise: num(0, 100, 0),
+                    anti_oversharpen: num(0, 100, 0),
+                    bloom: num(0, 100, 0),
                     vignette: num(-100, 100, 0),
                     grain: num(0, 100, 0),
                     grain_size: num(0, 100, 35),

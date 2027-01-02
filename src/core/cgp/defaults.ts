@@ -12,6 +12,7 @@ import {
   LightAdjustments,
   ParameterRangeSpec,
   PartialGradingAdjustments,
+  ToneAdjustments,
   TransformAdjustments,
 } from './types';
 
@@ -26,6 +27,11 @@ export const PARAM_SPECS = {
     blacks: { min: -100, max: 100, default: 0, step: 1, unit: '' },
     brilliance: { min: -100, max: 100, default: 0, step: 1, unit: '' },
     fade: { min: 0, max: 100, default: 0, step: 1, unit: '' },
+  },
+  tone: {
+    filmic_shoulder: { min: 0, max: 100, default: 0, step: 1, unit: '' },
+    shadow_toe: { min: 0, max: 100, default: 0, step: 1, unit: '' },
+    local_contrast: { min: -100, max: 100, default: 0, step: 1, unit: '' },
   },
   color: {
     temperature: { min: -100, max: 100, default: 0, step: 1, unit: '' },
@@ -51,6 +57,9 @@ export const PARAM_SPECS = {
     texture: { min: -100, max: 100, default: 0, step: 1, unit: '' },
     dehaze: { min: -100, max: 100, default: 0, step: 1, unit: '' },
     denoise: { min: 0, max: 100, default: 0, step: 1, unit: '' },
+    color_denoise: { min: 0, max: 100, default: 0, step: 1, unit: '' },
+    anti_oversharpen: { min: 0, max: 100, default: 0, step: 1, unit: '' },
+    bloom: { min: 0, max: 100, default: 0, step: 1, unit: '' },
     vignette: { min: -100, max: 100, default: 0, step: 1, unit: '' },
     grain: { min: 0, max: 100, default: 0, step: 1, unit: '' },
     grain_size: { min: 0, max: 100, default: 35, step: 1, unit: '' },
@@ -73,6 +82,14 @@ export function createDefaultLight(): LightAdjustments {
     blacks: 0,
     brilliance: 0,
     fade: 0,
+  };
+}
+
+export function createDefaultTone(): ToneAdjustments {
+  return {
+    filmic_shoulder: 0,
+    shadow_toe: 0,
+    local_contrast: 0,
   };
 }
 
@@ -140,6 +157,9 @@ export function createDefaultDetails(): DetailsAdjustments {
     texture: 0,
     dehaze: 0,
     denoise: 0,
+    color_denoise: 0,
+    anti_oversharpen: 0,
+    bloom: 0,
     vignette: 0,
     grain: 0,
     grain_size: 35,
@@ -151,6 +171,7 @@ export function createDefaultAdjustments(): GradingAdjustments {
     master_strength: 100,
     input_profile: 'standard',
     light: createDefaultLight(),
+    tone: createDefaultTone(),
     color: createDefaultColor(),
     hsl: createDefaultHsl(),
     curves: createDefaultCurves(),
@@ -176,6 +197,7 @@ export function cloneAdjustments(adj: GradingAdjustments): GradingAdjustments {
     master_strength: adj.master_strength,
     input_profile: adj.input_profile ?? 'standard',
     light: { ...adj.light },
+    tone: { ...createDefaultTone(), ...(adj.tone ?? {}) },
     color: { ...adj.color },
     hsl: {
       red: { ...adj.hsl.red },
@@ -201,7 +223,7 @@ export function cloneAdjustments(adj: GradingAdjustments): GradingAdjustments {
       blending: adj.color_wheels.blending,
       balance: adj.color_wheels.balance,
     },
-    details: { ...adj.details },
+    details: { ...createDefaultDetails(), ...adj.details },
     lut: adj.lut ? { ...adj.lut } : null,
   };
 }
@@ -230,6 +252,9 @@ export function mergeAdjustments(
   }
   if (partial.light) {
     Object.assign(out.light, partial.light);
+  }
+  if (partial.tone) {
+    Object.assign(out.tone, partial.tone);
   }
   if (partial.color) {
     Object.assign(out.color, partial.color);
@@ -279,6 +304,10 @@ export function isIdentityAdjustments(adj: GradingAdjustments): boolean {
   for (const k of Object.keys(def.light) as Array<keyof LightAdjustments>) {
     if (Math.abs(adj.light[k] - def.light[k]) > 1e-5) return false;
   }
+  const tone = adj.tone ?? def.tone;
+  for (const k of Object.keys(def.tone) as Array<keyof ToneAdjustments>) {
+    if (Math.abs((tone[k] ?? 0) - def.tone[k]) > 1e-5) return false;
+  }
   for (const k of Object.keys(def.color) as Array<keyof ColorAdjustments>) {
     if (Math.abs(adj.color[k] - def.color[k]) > 1e-5) return false;
   }
@@ -306,6 +335,9 @@ export function isIdentityAdjustments(adj: GradingAdjustments): boolean {
     Math.abs(adj.details.texture) > 1e-5 ||
     Math.abs(adj.details.dehaze) > 1e-5 ||
     Math.abs(adj.details.denoise) > 1e-5 ||
+    Math.abs(adj.details.color_denoise ?? 0) > 1e-5 ||
+    Math.abs(adj.details.anti_oversharpen ?? 0) > 1e-5 ||
+    Math.abs(adj.details.bloom ?? 0) > 1e-5 ||
     Math.abs(adj.details.vignette) > 1e-5 ||
     Math.abs(adj.details.grain) > 1e-5
   ) {
@@ -349,6 +381,15 @@ export function toSparseAdjustments(adj: GradingAdjustments): PartialGradingAdju
     }
   }
   if (Object.keys(light).length > 0) sparse.light = light;
+
+  const tone: Partial<ToneAdjustments> = {};
+  const srcTone = adj.tone ?? def.tone;
+  for (const k of Object.keys(def.tone) as Array<keyof ToneAdjustments>) {
+    if (Math.abs((srcTone[k] ?? 0) - def.tone[k]) > 1e-4) {
+      tone[k] = roundNum(srcTone[k] ?? 0, 1);
+    }
+  }
+  if (Object.keys(tone).length > 0) sparse.tone = tone;
 
   const color: Partial<ColorAdjustments> = {};
   for (const k of Object.keys(def.color) as Array<keyof ColorAdjustments>) {
@@ -404,6 +445,13 @@ export function toSparseAdjustments(adj: GradingAdjustments): PartialGradingAdju
   if (Math.abs(adj.details.texture) > 1e-4) details.texture = roundNum(adj.details.texture, 1);
   if (Math.abs(adj.details.dehaze) > 1e-4) details.dehaze = roundNum(adj.details.dehaze, 1);
   if (Math.abs(adj.details.denoise) > 1e-4) details.denoise = roundNum(adj.details.denoise, 1);
+  if (Math.abs(adj.details.color_denoise ?? 0) > 1e-4) {
+    details.color_denoise = roundNum(adj.details.color_denoise, 1);
+  }
+  if (Math.abs(adj.details.anti_oversharpen ?? 0) > 1e-4) {
+    details.anti_oversharpen = roundNum(adj.details.anti_oversharpen, 1);
+  }
+  if (Math.abs(adj.details.bloom ?? 0) > 1e-4) details.bloom = roundNum(adj.details.bloom, 1);
   if (Math.abs(adj.details.vignette) > 1e-4) details.vignette = roundNum(adj.details.vignette, 1);
   if (Math.abs(adj.details.grain) > 1e-4) {
     details.grain = roundNum(adj.details.grain, 1);

@@ -15,6 +15,9 @@ export const DetailsPanel: React.FC = () => {
     setDetailsParam('texture', 0);
     setDetailsParam('dehaze', 0);
     setDetailsParam('denoise', 0);
+    setDetailsParam('color_denoise', 0);
+    setDetailsParam('anti_oversharpen', 0);
+    setDetailsParam('bloom', 0);
     setDetailsParam('vignette', 0);
     setDetailsParam('grain', 0);
     setDetailsParam('grain_size', 35);
@@ -68,14 +71,44 @@ export const DetailsPanel: React.FC = () => {
         testId="slider-dehaze"
       />
       <StudioSlider
-        label="降噪 Denoise（保边双边滤波）"
+        label="亮度降噪 Luminance NR（保边双边）"
         value={details.denoise}
         min={0}
         max={100}
         onChange={(v) => setDetailsParam('denoise', v)}
-        onCommit={() => commitHistory('调整降噪')}
+        onCommit={() => commitHistory('调整亮度降噪')}
         onInteractChange={setIsInteracting}
         testId="slider-denoise"
+      />
+      <StudioSlider
+        label="彩色降噪 Color NR（色度独立去噪）"
+        value={details.color_denoise ?? 0}
+        min={0}
+        max={100}
+        onChange={(v) => setDetailsParam('color_denoise', v)}
+        onCommit={() => commitHistory('调整彩色降噪')}
+        onInteractChange={setIsInteracting}
+        testId="slider-color-denoise"
+      />
+      <StudioSlider
+        label="去手机过锐 Anti-Oversharpen"
+        value={details.anti_oversharpen ?? 0}
+        min={0}
+        max={100}
+        onChange={(v) => setDetailsParam('anti_oversharpen', v)}
+        onCommit={() => commitHistory('调整去手机过锐')}
+        onInteractChange={setIsInteracting}
+        testId="slider-anti-oversharpen"
+      />
+      <StudioSlider
+        label="光学柔光 Bloom（高光电影晕染）"
+        value={details.bloom ?? 0}
+        min={0}
+        max={100}
+        onChange={(v) => setDetailsParam('bloom', v)}
+        onCommit={() => commitHistory('调整光学柔光 Bloom')}
+        onInteractChange={setIsInteracting}
+        testId="slider-bloom"
       />
 
       <div className="my-2 border-t border-white/10" />

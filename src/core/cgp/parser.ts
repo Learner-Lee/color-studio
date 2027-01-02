@@ -64,6 +64,11 @@ export const adjustmentsSchema = z.object({
     brilliance: z.number().min(-100).max(100),
     fade: z.number().min(0).max(100),
   }),
+  tone: z.object({
+    filmic_shoulder: z.number().min(0).max(100),
+    shadow_toe: z.number().min(0).max(100),
+    local_contrast: z.number().min(-100).max(100),
+  }),
   color: z.object({
     temperature: z.number().min(-100).max(100),
     tint: z.number().min(-100).max(100),
@@ -100,6 +105,9 @@ export const adjustmentsSchema = z.object({
     texture: z.number().min(-100).max(100),
     dehaze: z.number().min(-100).max(100),
     denoise: z.number().min(0).max(100),
+    color_denoise: z.number().min(0).max(100),
+    anti_oversharpen: z.number().min(0).max(100),
+    bloom: z.number().min(0).max(100),
     vignette: z.number().min(-100).max(100),
     grain: z.number().min(0).max(100),
     grain_size: z.number().min(0).max(100),
@@ -492,6 +500,64 @@ export function normalizeAdjustments(
         out.light[key] = clampField(l[key], PARAM_SPECS.light[key], `${prefix}.light.${key}`, warnings);
       }
     }
+    if (l.local_contrast !== undefined) {
+      out.tone.local_contrast = clampField(
+        l.local_contrast,
+        PARAM_SPECS.tone.local_contrast,
+        `${prefix}.tone.local_contrast`,
+        warnings,
+      );
+      warnings.push({
+        path: `${prefix}.light.local_contrast`,
+        code: 'alias',
+        message: '已将 light.local_contrast 映射为 tone.local_contrast。',
+      });
+    }
+  }
+
+  // Tone (LUMA Filmic Tone Mapping & Local Depth)
+  if (isRecord(raw.tone)) {
+    const t = raw.tone;
+    const rawShoulder = t.filmic_shoulder ?? t.highlight_rolloff ?? t.filmic_rolloff;
+    if (t.filmic_shoulder === undefined && (t.highlight_rolloff !== undefined || t.filmic_rolloff !== undefined)) {
+      warnings.push({
+        path: `${prefix}.tone.filmic_shoulder`,
+        code: 'alias',
+        message: '已将高光滚降别名映射为 tone.filmic_shoulder。',
+      });
+    }
+    if (rawShoulder !== undefined) {
+      out.tone.filmic_shoulder = clampField(
+        rawShoulder,
+        PARAM_SPECS.tone.filmic_shoulder,
+        `${prefix}.tone.filmic_shoulder`,
+        warnings,
+      );
+    }
+    const rawToe = t.shadow_toe ?? t.shadow_depth;
+    if (t.shadow_toe === undefined && t.shadow_depth !== undefined) {
+      warnings.push({
+        path: `${prefix}.tone.shadow_toe`,
+        code: 'alias',
+        message: '已将 tone.shadow_depth 映射为 tone.shadow_toe。',
+      });
+    }
+    if (rawToe !== undefined) {
+      out.tone.shadow_toe = clampField(
+        rawToe,
+        PARAM_SPECS.tone.shadow_toe,
+        `${prefix}.tone.shadow_toe`,
+        warnings,
+      );
+    }
+    if (t.local_contrast !== undefined) {
+      out.tone.local_contrast = clampField(
+        t.local_contrast,
+        PARAM_SPECS.tone.local_contrast,
+        `${prefix}.tone.local_contrast`,
+        warnings,
+      );
+    }
   }
 
   // Color
@@ -707,8 +773,11 @@ export function normalizeAdjustments(
         warnings,
       );
     }
-    const rawDenoise = d.denoise ?? d.noise_reduction ?? d.nr;
-    if (d.denoise === undefined && (d.noise_reduction !== undefined || d.nr !== undefined)) {
+    const rawDenoise = d.denoise ?? d.noise_reduction ?? d.luminance_nr ?? d.nr;
+    if (
+      d.denoise === undefined &&
+      (d.noise_reduction !== undefined || d.luminance_nr !== undefined || d.nr !== undefined)
+    ) {
       warnings.push({
         path: `${prefix}.details.denoise`,
         code: 'alias',
@@ -720,6 +789,60 @@ export function normalizeAdjustments(
         rawDenoise,
         PARAM_SPECS.details.denoise,
         `${prefix}.details.denoise`,
+        warnings,
+      );
+    }
+    const rawColorDenoise = d.color_denoise ?? d.color_nr ?? d.chroma_denoise;
+    if (
+      d.color_denoise === undefined &&
+      (d.color_nr !== undefined || d.chroma_denoise !== undefined)
+    ) {
+      warnings.push({
+        path: `${prefix}.details.color_denoise`,
+        code: 'alias',
+        message: '已将彩色降噪别名映射为 details.color_denoise。',
+      });
+    }
+    if (rawColorDenoise !== undefined) {
+      out.details.color_denoise = clampField(
+        rawColorDenoise,
+        PARAM_SPECS.details.color_denoise,
+        `${prefix}.details.color_denoise`,
+        warnings,
+      );
+    }
+    const rawAntiSharp = d.anti_oversharpen ?? d.soften_oversharpen ?? d.anti_sharpen;
+    if (
+      d.anti_oversharpen === undefined &&
+      (d.soften_oversharpen !== undefined || d.anti_sharpen !== undefined)
+    ) {
+      warnings.push({
+        path: `${prefix}.details.anti_oversharpen`,
+        code: 'alias',
+        message: '已将去过锐别名映射为 details.anti_oversharpen。',
+      });
+    }
+    if (rawAntiSharp !== undefined) {
+      out.details.anti_oversharpen = clampField(
+        rawAntiSharp,
+        PARAM_SPECS.details.anti_oversharpen,
+        `${prefix}.details.anti_oversharpen`,
+        warnings,
+      );
+    }
+    const rawBloom = d.bloom ?? d.halation;
+    if (d.bloom === undefined && d.halation !== undefined) {
+      warnings.push({
+        path: `${prefix}.details.halation`,
+        code: 'alias',
+        message: '已将 details.halation 映射为 details.bloom。',
+      });
+    }
+    if (rawBloom !== undefined) {
+      out.details.bloom = clampField(
+        rawBloom,
+        PARAM_SPECS.details.bloom,
+        `${prefix}.details.bloom`,
         warnings,
       );
     }
@@ -893,10 +1016,16 @@ export function parseCgpText(rawInput: string): CgpParseResult {
   let mode: 'document' | 'single_recommendation' | 'raw_adjustments' = 'document';
   let recommendations: GradingRecommendation[] = [];
 
-  if (Array.isArray(parsed.recommendations)) {
+  const rawList = Array.isArray(parsed.recommendations)
+    ? parsed.recommendations
+    : Array.isArray(parsed.presets)
+      ? parsed.presets
+      : null;
+
+  if (rawList) {
     mode = 'document';
-    for (let i = 0; i < Math.min(parsed.recommendations.length, 10); i++) {
-      const rec = normalizeRecommendation(parsed.recommendations[i], i, warnings);
+    for (let i = 0; i < Math.min(rawList.length, 10); i++) {
+      const rec = normalizeRecommendation(rawList[i], i, warnings);
       if (rec) recommendations.push(rec);
     }
   } else if (isRecord(parsed.adjustments)) {
@@ -908,6 +1037,7 @@ export function parseCgpText(rawInput: string): CgpParseResult {
     }
   } else if (
     isRecord(parsed.light) ||
+    isRecord(parsed.tone) ||
     isRecord(parsed.color) ||
     isRecord(parsed.hsl) ||
     isRecord(parsed.curves) ||
@@ -947,12 +1077,16 @@ export function parseCgpText(rawInput: string): CgpParseResult {
     recommendations[0].recommended = true;
   }
 
-  const schemaVersion = sanitizeString(parsed.schema_version, CGP_SCHEMA_VERSION, 20);
-  if (!schemaVersion.startsWith('1.')) {
+  const schemaVersion = sanitizeString(
+    parsed.schema_version ?? parsed.schemaVersion,
+    CGP_SCHEMA_VERSION,
+    20,
+  );
+  if (!schemaVersion.startsWith('1.') && !schemaVersion.startsWith('2.')) {
     warnings.push({
       path: 'schema_version',
       code: 'version',
-      message: `检测到非 1.x 协议版本 (${schemaVersion})，已按 CGP v1.0 兼容规则解析。`,
+      message: `检测到非 1.x/2.x 协议版本 (${schemaVersion})，已按 CGP v2.0 兼容规则解析。`,
     });
   }
 

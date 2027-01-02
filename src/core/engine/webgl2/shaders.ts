@@ -82,7 +82,7 @@ uniform int uInputProfile;     // 0=standard, 1=rec709, 2=apple_log, 3=s_log3, 4
 // Pipeline Stage Control
 uniform int uStageMode; // 0 = Complete single-pass, 1 = Pass 1 only (stops after 3D LUT, before spatial/grain)
 
-// Light (CGP v1.1)
+// Light (CGP v1.1 / LUMA v4.0 Optical Tone)
 uniform float uMasterStrength; // 0..1
 uniform float uExposureEv;     // -4..4
 uniform float uContrast;       // -1..1
@@ -92,6 +92,8 @@ uniform float uWhites;         // -1..1
 uniform float uBlacks;         // -1..1
 uniform float uBrilliance;     // -1..1
 uniform float uFade;           // 0..1
+uniform float uFilmicShoulder; // 0..1 (Filmic highlight roll-off + natural desaturation)
+uniform float uShadowToe;      // 0..1 (Natural black toe anchoring)
 
 // Color (CGP v1.1)
 uniform float uTemperature;    // -1..1
@@ -468,15 +470,45 @@ float valueNoise(vec2 p) {
   );
 }
 
+vec3 softGamutCompressLinear(vec3 c) {
+  if (all(greaterThanEqual(c, vec3(0.0))) && all(lessThanEqual(c, vec3(1.0)))) {
+    return c;
+  }
+  vec3 lab = linearSrgbToOklab(c);
+  if (lab.x <= 0.0) return vec3(0.0);
+  if (lab.x >= 1.0) return vec3(1.0);
+  float lo = 0.0;
+  float hi = 1.0;
+  for (int i = 0; i < 8; i++) {
+    float mid = 0.5 * (lo + hi);
+    vec3 rgb = oklabToLinearSrgb(vec3(lab.x, lab.y * mid, lab.z * mid));
+    if (all(greaterThanEqual(rgb, vec3(0.0))) && all(lessThanEqual(rgb, vec3(1.0)))) {
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+  return clamp(oklabToLinearSrgb(vec3(lab.x, lab.y * lo, lab.z * lo)), 0.0, 1.0);
+}
+
+vec3 workingToLinearSrgb(vec3 workingColor) {
+  vec3 linWork = uInputColorSpace == 2 ? adobeToLinear(workingColor) : srgbToLinear(workingColor);
+  if (uInputColorSpace == 1) return linearP3ToSrgb(linWork);
+  if (uInputColorSpace == 2) return linearAdobeToSrgb(linWork);
+  return linWork;
+}
+
+vec3 linearSrgbToWorking(vec3 linSrgb) {
+  if (uInputColorSpace == 1) return clamp(linearToSrgb(softGamutCompressLinear(linearSrgbToP3(linSrgb))), 0.0, 1.0);
+  if (uInputColorSpace == 2) return clamp(linearToAdobe(softGamutCompressLinear(linearSrgbToAdobe(linSrgb))), 0.0, 1.0);
+  return clamp(linearToSrgb(softGamutCompressLinear(linSrgb)), 0.0, 1.0);
+}
+
 vec3 applyOutputAndProof(vec3 workingColor, out bool outOfGamut) {
   outOfGamut = false;
   // Convert working color to target space only when input != output or soft-proofing is enabled
   if (uSoftProofMode > 0) {
-    vec3 linWork = uInputColorSpace == 2 ? adobeToLinear(workingColor) : srgbToLinear(workingColor);
-    // Express linWork in linear sRGB reference
-    vec3 linSrgb = linWork;
-    if (uInputColorSpace == 1) linSrgb = linearP3ToSrgb(linWork);
-    else if (uInputColorSpace == 2) linSrgb = linearAdobeToSrgb(linWork);
+    vec3 linSrgb = workingToLinearSrgb(workingColor);
 
     // Transform into soft-proof target gamut and check boundary
     vec3 targetLin = linSrgb;
@@ -486,30 +518,26 @@ vec3 applyOutputAndProof(vec3 workingColor, out bool outOfGamut) {
     if (any(lessThan(targetLin, vec3(-0.002))) || any(greaterThan(targetLin, vec3(1.002)))) {
       outOfGamut = true;
     }
-    vec3 clippedTarget = clamp(targetLin, 0.0, 1.0);
-    // Round-trip clipped gamut back to display working space
-    vec3 backSrgb = clippedTarget;
-    if (uSoftProofMode == 2) backSrgb = linearP3ToSrgb(clippedTarget);
-    else if (uSoftProofMode == 3) backSrgb = linearAdobeToSrgb(clippedTarget);
+    vec3 compressedTarget = softGamutCompressLinear(targetLin);
+    // Round-trip compressed gamut back to display working space
+    vec3 backSrgb = compressedTarget;
+    if (uSoftProofMode == 2) backSrgb = linearP3ToSrgb(compressedTarget);
+    else if (uSoftProofMode == 3) backSrgb = linearAdobeToSrgb(compressedTarget);
 
-    if (uOutputColorSpace == 1) return clamp(linearToSrgb(linearSrgbToP3(backSrgb)), 0.0, 1.0);
-    if (uOutputColorSpace == 2) return clamp(linearToAdobe(linearSrgbToAdobe(backSrgb)), 0.0, 1.0);
-    return clamp(linearToSrgb(backSrgb), 0.0, 1.0);
+    if (uOutputColorSpace == 1) return clamp(linearToSrgb(softGamutCompressLinear(linearSrgbToP3(backSrgb))), 0.0, 1.0);
+    if (uOutputColorSpace == 2) return clamp(linearToAdobe(softGamutCompressLinear(linearSrgbToAdobe(backSrgb))), 0.0, 1.0);
+    return clamp(linearToSrgb(softGamutCompressLinear(backSrgb)), 0.0, 1.0);
   }
 
   if (uInputColorSpace == uOutputColorSpace) {
     return clamp(workingColor, 0.0, 1.0);
   }
 
-  // Exact space conversion when input & output color spaces differ (e.g. Adobe RGB -> sRGB or P3)
-  vec3 linIn = uInputColorSpace == 2 ? adobeToLinear(workingColor) : srgbToLinear(workingColor);
-  vec3 linSrgb = linIn;
-  if (uInputColorSpace == 1) linSrgb = linearP3ToSrgb(linIn);
-  else if (uInputColorSpace == 2) linSrgb = linearAdobeToSrgb(linIn);
-
-  if (uOutputColorSpace == 1) return clamp(linearToSrgb(linearSrgbToP3(linSrgb)), 0.0, 1.0);
-  if (uOutputColorSpace == 2) return clamp(linearToAdobe(linearSrgbToAdobe(linSrgb)), 0.0, 1.0);
-  return clamp(linearToSrgb(linSrgb), 0.0, 1.0);
+  // Hue-preserving perceptual soft gamut mapping when converting across spaces (e.g. Display P3 -> sRGB)
+  vec3 linSrgb = workingToLinearSrgb(workingColor);
+  if (uOutputColorSpace == 1) return clamp(linearToSrgb(softGamutCompressLinear(linearSrgbToP3(linSrgb))), 0.0, 1.0);
+  if (uOutputColorSpace == 2) return clamp(linearToAdobe(softGamutCompressLinear(linearSrgbToAdobe(linSrgb))), 0.0, 1.0);
+  return clamp(linearToSrgb(softGamutCompressLinear(linSrgb)), 0.0, 1.0);
 }
 
 void main() {
@@ -524,7 +552,7 @@ void main() {
     return;
   }
 
-  // Stage 1 & 2: Linear Working Space (including Phase 3 Camera Log / HDR IDT)
+  // Stage 1 & 2: Linear Working Space (including Phase 3 Camera Log / HDR IDT & LUMA Filmic Tone)
   bool hasLinearOps =
     uInputProfile > 0 ||
     abs(uExposureEv) > 1e-4 ||
@@ -534,7 +562,9 @@ void main() {
     abs(uShadows) > 1e-4 ||
     abs(uWhites) > 1e-4 ||
     abs(uBlacks) > 1e-4 ||
-    abs(uBrilliance) > 1e-4;
+    abs(uBrilliance) > 1e-4 ||
+    uFilmicShoulder > 1e-4 ||
+    uShadowToe > 1e-4;
 
   vec3 srgb = origSrgb;
 
@@ -592,12 +622,35 @@ void main() {
       targetY += uBrilliance * (0.28 * midShadow - 0.14 * peakProtect);
     }
 
+    if (uShadowToe > 1e-4 && targetY > 0.0 && targetY < 0.45) {
+      float uToe = clamp(targetY / 0.45, 0.0, 1.0);
+      float toeWeight = pow(1.0 - uToe, 1.35);
+      targetY = max(0.0, targetY * (1.0 - uShadowToe * 0.48 * toeWeight));
+    }
+
     targetY = max(targetY, 0.0);
     float newYLin = pow(targetY, 2.2);
     if (yLin > 1e-5) {
       lin *= newYLin / yLin;
     } else if (newYLin > 1e-5) {
       lin += vec3(newYLin);
+    }
+
+    if (uFilmicShoulder > 1e-4) {
+      float fy = max(luma709(lin), 0.0);
+      float driver = max(fy, max(max(lin.r, lin.g), lin.b));
+      float knee = 0.42;
+      if (driver > knee) {
+        float excess = driver - knee;
+        float maxRoll = 1.0 - knee;
+        float k = uFilmicShoulder * 1.35;
+        float targetDriver = knee + (maxRoll * excess) / (maxRoll + excess * k);
+        lin *= targetDriver / max(driver, 1e-6);
+        float newY = max(luma709(lin), 0.0);
+        float desatT = clamp((targetDriver - 0.55) / 0.45, 0.0, 1.0);
+        float desat = desatT * desatT * uFilmicShoulder * 0.42;
+        lin = mix(lin, vec3(newY), desat);
+      }
     }
 
     vec3 softLin = lin;
@@ -629,9 +682,9 @@ void main() {
     srgb = srgb * (1.0 - floorLift) + floorLift;
   }
 
-  // Stage 4: OKLab Perceptual Vibrance (Skin-Protected) & Saturation
+  // Stage 4: OKLab Perceptual Vibrance (Skin-Protected, Wide-Gamut Aware) & Saturation
   if (abs(uVibrance) > 1e-4 || abs(uSaturation) > 1e-4) {
-    vec3 linColor = srgbToLinear(srgb);
+    vec3 linColor = workingToLinearSrgb(srgb);
     vec3 lab = linearSrgbToOklab(linColor);
     float chroma = length(lab.yz);
     float hueRad = atan(lab.z, lab.y);
@@ -650,7 +703,7 @@ void main() {
     }
 
     lab.yz *= chromaScale;
-    srgb = clamp(linearToSrgb(oklabToLinearSrgb(lab)), 0.0, 1.0);
+    srgb = linearSrgbToWorking(oklabToLinearSrgb(lab));
   }
 
   // Stage 5: 8-Band HSL Color Mixer
@@ -799,49 +852,77 @@ precision highp float;
 
 in vec2 vUv;
 uniform sampler2D uInputTex;
-uniform vec2 uTexelStep; // (1/w, 1/h) * refScale
-uniform float uDenoise;  // 0..1
+uniform vec2 uTexelStep;       // (1/w, 1/h) * refScale
+uniform float uDenoise;        // 0..1 luminance bilateral denoise
+uniform float uColorDenoise;   // 0..1 chrominance-only color noise reduction
 
 out vec4 fragColor;
 
+float luma709(vec3 c) {
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
+}
+
 void main() {
   vec4 centerSample = texture(uInputTex, vUv);
-  if (uDenoise <= 1e-4) {
+  if (uDenoise <= 1e-4 && uColorDenoise <= 1e-4) {
     fragColor = centerSample;
     return;
   }
 
   vec3 center = centerSample.rgb;
-  float sigmaSpace = mix(1.0, 2.2, uDenoise);
+  float centerY = luma709(center);
+  float sigmaSpace = mix(1.0, 2.2, max(uDenoise, uColorDenoise));
   float sigmaRange = mix(0.035, 0.22, uDenoise);
+  float sigmaChromaY = mix(0.045, 0.16, uColorDenoise);
   float inv2Space = 1.0 / (2.0 * sigmaSpace * sigmaSpace);
   float inv2Range = 1.0 / (2.0 * sigmaRange * sigmaRange);
+  float inv2ChromaY = 1.0 / (2.0 * sigmaChromaY * sigmaChromaY);
 
   vec3 sum = vec3(0.0);
   float wSum = 0.0;
+  vec3 chromaSum = vec3(0.0);
+  float cwSum = 0.0;
 
   for (int dy = -2; dy <= 2; dy++) {
     for (int dx = -2; dx <= 2; dx++) {
       vec2 offset = vec2(float(dx), float(dy)) * uTexelStep;
       vec3 c = texture(uInputTex, clamp(vUv + offset, vec2(0.0), vec2(1.0))).rgb;
       float dSpace2 = float(dx * dx + dy * dy);
-      vec3 diff = c - center;
-      float dRange2 = dot(diff, diff);
-      float w = exp(-dSpace2 * inv2Space - dRange2 * inv2Range);
-      sum += c * w;
-      wSum += w;
+      if (uDenoise > 1e-4) {
+        vec3 diff = c - center;
+        float dRange2 = dot(diff, diff);
+        float w = exp(-dSpace2 * inv2Space - dRange2 * inv2Range);
+        sum += c * w;
+        wSum += w;
+      }
+      if (uColorDenoise > 1e-4) {
+        float cy = luma709(c);
+        float dy2 = (cy - centerY) * (cy - centerY);
+        float cw = exp(-dSpace2 * inv2Space - dy2 * inv2ChromaY);
+        chromaSum += (c - vec3(cy)) * cw;
+        cwSum += cw;
+      }
     }
   }
 
-  vec3 denoised = sum / max(wSum, 1e-5);
-  // Subtle blend so high-frequency edges stay crisp while flat noise vanishes
-  vec3 result = mix(center, denoised, clamp(uDenoise * 0.92, 0.0, 0.95));
+  vec3 result = center;
+  if (uDenoise > 1e-4) {
+    vec3 denoised = sum / max(wSum, 1e-5);
+    result = mix(result, denoised, clamp(uDenoise * 0.92, 0.0, 0.95));
+  }
+  if (uColorDenoise > 1e-4) {
+    float resY = luma709(result);
+    vec3 smoothChroma = chromaSum / max(cwSum, 1e-5);
+    vec3 colorCleaned = clamp(vec3(resY) + smoothChroma, 0.0, 1.0);
+    result = mix(result, colorCleaned, clamp(uColorDenoise * 0.92, 0.0, 0.95));
+  }
   fragColor = vec4(result, centerSample.a);
 }
 `;
 
 /**
- * Multi-Pass Spatial Pass 2B: 9-tap Separable Gaussian Blur (used for Texture fine-scale & Clarity mid-scale)
+ * Multi-Pass Spatial Pass 2B: 9-tap Separable Gaussian Blur
+ * Also supports optional bright-highlight extraction (uExtractBright > 0.5) for optical Bloom / Halation!
  */
 export const SEPARABLE_BLUR_FS = `#version 300 es
 precision highp float;
@@ -849,16 +930,27 @@ precision highp float;
 in vec2 vUv;
 uniform sampler2D uInputTex;
 uniform vec2 uDirectionStep; // (stepX, 0) or (0, stepY)
+uniform float uExtractBright; // 1.0 = extract bright highlights before horizontal blur
 
 out vec4 fragColor;
 
+vec4 sampleTap(vec2 uv) {
+  vec4 s = texture(uInputTex, clamp(uv, vec2(0.0), vec2(1.0)));
+  if (uExtractBright > 0.5) {
+    float y = dot(s.rgb, vec3(0.2126, 0.7152, 0.0722));
+    float mask = smoothstep(0.66, 0.98, y);
+    return vec4(s.rgb * mask * mask, s.a);
+  }
+  return s;
+}
+
 void main() {
   const float weights[5] = float[5](0.227027027, 0.194594595, 0.121621622, 0.054054054, 0.016216216);
-  vec4 acc = texture(uInputTex, vUv) * weights[0];
+  vec4 acc = sampleTap(vUv) * weights[0];
   for (int i = 1; i <= 4; i++) {
     vec2 off = uDirectionStep * float(i);
-    acc += texture(uInputTex, clamp(vUv + off, vec2(0.0), vec2(1.0))) * weights[i];
-    acc += texture(uInputTex, clamp(vUv - off, vec2(0.0), vec2(1.0))) * weights[i];
+    acc += sampleTap(vUv + off) * weights[i];
+    acc += sampleTap(vUv - off) * weights[i];
   }
   fragColor = acc;
 }
@@ -878,8 +970,9 @@ in vec2 vOutputUv;
 
 uniform sampler2D uOrigTex;     // Untouched transformed original (for Master Strength blend)
 uniform sampler2D uBaseTex;     // Graded (and denoised) image
-uniform sampler2D uFineBlurTex; // Small-sigma Gaussian blur (Texture)
-uniform sampler2D uWideBlurTex; // Medium-sigma Gaussian blur (Clarity)
+uniform sampler2D uFineBlurTex; // Small-sigma Gaussian blur (Texture & Anti-Oversharpen)
+uniform sampler2D uWideBlurTex; // Medium-sigma Gaussian blur (Clarity & Local Contrast)
+uniform sampler2D uBloomTex;    // Wide bright-pass Gaussian glow (Optical Bloom / Halation)
 
 uniform vec2 uTexSize;          // Current FBO dimensions
 uniform vec2 uFullOutputSize;   // Full output dimensions
@@ -888,6 +981,9 @@ uniform float uRefScale;        // max(1.0, max(fullW, fullH) / 1600.0)
 uniform float uClarity;         // -1..1
 uniform float uTexture;         // -1..1
 uniform float uDehaze;          // -1..1
+uniform float uLocalContrast;   // -1..1
+uniform float uAntiOversharpen; // 0..1
+uniform float uBloom;           // 0..1
 uniform float uSharpness;       // 0..1
 uniform float uVignette;        // -1..1
 uniform float uGrain;           // 0..1
@@ -944,6 +1040,48 @@ float valueNoise(vec2 p) {
   );
 }
 
+vec3 linearSrgbToOklabComp(vec3 c) {
+  float l = 0.4122214708 * c.r + 0.5363325363 * c.g + 0.0514459929 * c.b;
+  float m = 0.2119034982 * c.r + 0.6806995451 * c.g + 0.1073969566 * c.b;
+  float s = 0.0883024619 * c.r + 0.2817188376 * c.g + 0.6299787005 * c.b;
+  float l_ = pow(max(l, 0.0), 1.0 / 3.0);
+  float m_ = pow(max(m, 0.0), 1.0 / 3.0);
+  float s_ = pow(max(s, 0.0), 1.0 / 3.0);
+  return vec3(
+    0.2104542553 * l_ + 0.7936177850 * m_ - 0.0040720468 * s_,
+    1.9779984951 * l_ - 2.4285922050 * m_ + 0.4505937099 * s_,
+    0.0259040371 * l_ + 0.7827717662 * m_ - 0.8086757660 * s_
+  );
+}
+vec3 oklabToLinearSrgbComp(vec3 lab) {
+  float l_ = lab.x + 0.3963377774 * lab.y + 0.2158037573 * lab.z;
+  float m_ = lab.x - 0.1055613458 * lab.y - 0.0638541728 * lab.z;
+  float s_ = lab.x - 0.0894841775 * lab.y - 1.2914855480 * lab.z;
+  float l = l_ * l_ * l_;
+  float m = m_ * m_ * m_;
+  float s = s_ * s_ * s_;
+  return vec3(
+    +4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+    -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+    -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s
+  );
+}
+vec3 softGamutCompressLinear(vec3 c) {
+  if (all(greaterThanEqual(c, vec3(0.0))) && all(lessThanEqual(c, vec3(1.0)))) return c;
+  vec3 lab = linearSrgbToOklabComp(c);
+  if (lab.x <= 0.0) return vec3(0.0);
+  if (lab.x >= 1.0) return vec3(1.0);
+  float lo = 0.0;
+  float hi = 1.0;
+  for (int i = 0; i < 8; i++) {
+    float mid = 0.5 * (lo + hi);
+    vec3 rgb = oklabToLinearSrgbComp(vec3(lab.x, lab.y * mid, lab.z * mid));
+    if (all(greaterThanEqual(rgb, vec3(0.0))) && all(lessThanEqual(rgb, vec3(1.0)))) lo = mid;
+    else hi = mid;
+  }
+  return clamp(oklabToLinearSrgbComp(vec3(lab.x, lab.y * lo, lab.z * lo)), 0.0, 1.0);
+}
+
 vec3 applyOutputAndProof(vec3 workingColor, out bool outOfGamut) {
   outOfGamut = false;
   if (uSoftProofMode > 0) {
@@ -959,14 +1097,14 @@ vec3 applyOutputAndProof(vec3 workingColor, out bool outOfGamut) {
     if (any(lessThan(targetLin, vec3(-0.002))) || any(greaterThan(targetLin, vec3(1.002)))) {
       outOfGamut = true;
     }
-    vec3 clippedTarget = clamp(targetLin, 0.0, 1.0);
+    vec3 clippedTarget = softGamutCompressLinear(targetLin);
     vec3 backSrgb = clippedTarget;
     if (uSoftProofMode == 2) backSrgb = linearP3ToSrgb(clippedTarget);
     else if (uSoftProofMode == 3) backSrgb = linearAdobeToSrgb(clippedTarget);
 
-    if (uOutputColorSpace == 1) return clamp(linearToSrgb(linearSrgbToP3(backSrgb)), 0.0, 1.0);
-    if (uOutputColorSpace == 2) return clamp(linearToAdobe(linearSrgbToAdobe(backSrgb)), 0.0, 1.0);
-    return clamp(linearToSrgb(backSrgb), 0.0, 1.0);
+    if (uOutputColorSpace == 1) return clamp(linearToSrgb(softGamutCompressLinear(linearSrgbToP3(backSrgb))), 0.0, 1.0);
+    if (uOutputColorSpace == 2) return clamp(linearToAdobe(softGamutCompressLinear(linearSrgbToAdobe(backSrgb))), 0.0, 1.0);
+    return clamp(linearToSrgb(softGamutCompressLinear(backSrgb)), 0.0, 1.0);
   }
 
   if (uInputColorSpace == uOutputColorSpace) return clamp(workingColor, 0.0, 1.0);
@@ -976,9 +1114,9 @@ vec3 applyOutputAndProof(vec3 workingColor, out bool outOfGamut) {
   if (uInputColorSpace == 1) linSrgb = linearP3ToSrgb(linIn);
   else if (uInputColorSpace == 2) linSrgb = linearAdobeToSrgb(linIn);
 
-  if (uOutputColorSpace == 1) return clamp(linearToSrgb(linearSrgbToP3(linSrgb)), 0.0, 1.0);
-  if (uOutputColorSpace == 2) return clamp(linearToAdobe(linearSrgbToAdobe(linSrgb)), 0.0, 1.0);
-  return clamp(linearToSrgb(linSrgb), 0.0, 1.0);
+  if (uOutputColorSpace == 1) return clamp(linearToSrgb(softGamutCompressLinear(linearSrgbToP3(linSrgb))), 0.0, 1.0);
+  if (uOutputColorSpace == 2) return clamp(linearToAdobe(softGamutCompressLinear(linearSrgbToAdobe(linSrgb))), 0.0, 1.0);
+  return clamp(linearToSrgb(softGamutCompressLinear(linSrgb)), 0.0, 1.0);
 }
 
 void main() {
@@ -1011,8 +1149,13 @@ void main() {
     }
   }
 
-  // 2) Multi-Scale Frequency Separation: Texture (high-freq) & Clarity (mid-freq local contrast)
-  if (abs(uTexture) > 1e-4 || abs(uClarity) > 1e-4) {
+  // 2) Multi-Scale Frequency Separation: Anti-Oversharpen, Texture, Clarity & Macro Local Contrast
+  if (
+    abs(uTexture) > 1e-4 ||
+    abs(uClarity) > 1e-4 ||
+    abs(uLocalContrast) > 1e-4 ||
+    uAntiOversharpen > 1e-4
+  ) {
     vec3 fineCol = texture(uFineBlurTex, vUv).rgb;
     vec3 wideCol = texture(uWideBlurTex, vUv).rgb;
 
@@ -1022,6 +1165,16 @@ void main() {
 
     // Midtone bell weight prevents blowing out speculars or crushing deep shadows
     float midWeight = 0.2 + 0.8 * sin(clamp(baseY, 0.0, 1.0) * 3.14159265);
+
+    // Edge-aware Anti-Oversharpen: softly attenuates steep smartphone halo ringing above 0.014 threshold
+    // while leaving subtle skin pores & genuine low-amplitude texture intact
+    if (uAntiOversharpen > 1e-4) {
+      float hf = baseY - fineY;
+      float excessRing = max(0.0, abs(hf) - 0.014);
+      float damp = sign(hf) * min(excessRing * 0.72, 0.14) * uAntiOversharpen;
+      col = clamp(col - vec3(damp), 0.0, 1.0);
+      baseY = luma709(col);
+    }
 
     if (abs(uTexture) > 1e-4) {
       float hiFreq = baseY - fineY;
@@ -1034,6 +1187,19 @@ void main() {
       float clarDelta = clamp(midFreq * uClarity * 1.65, -0.28, 0.28) * midWeight;
       col = clamp(col + vec3(clarDelta), 0.0, 1.0);
     }
+
+    if (abs(uLocalContrast) > 1e-4) {
+      float macroDiff = baseY - wideY;
+      float lcDelta = clamp(macroDiff * uLocalContrast * 0.85, -0.22, 0.22) * midWeight;
+      col = clamp(col + vec3(lcDelta), 0.0, 1.0);
+    }
+  }
+
+  // 2B) Optical Highlight Bloom / Subtle Film Halation
+  if (uBloom > 1e-4) {
+    vec3 bloomCol = texture(uBloomTex, vUv).rgb;
+    vec3 glow = bloomCol * vec3(1.04, 1.0, 0.94) * (uBloom * 0.55);
+    col = clamp(col + glow * (vec3(1.0) - col * 0.85), 0.0, 1.0);
   }
 
   // 3) Luminance Sharpness (USM)

@@ -214,7 +214,7 @@ export const StudioApp: React.FC = () => {
                 ColorStudio
               </span>
               <span className="hidden shrink-0 whitespace-nowrap rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-300 sm:inline">
-                CGP 1.2
+                CGP 2.0
               </span>
             </div>
             {media && (

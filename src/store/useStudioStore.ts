@@ -14,6 +14,7 @@ import {
   InputColorProfile,
   LightAdjustments,
   LutInputSpace,
+  ToneAdjustments,
   TransformAdjustments,
 } from '../core/cgp/types';
 import {
@@ -271,6 +272,7 @@ export interface StudioState {
   // Grading mutations (live + commitHistory)
   setMasterStrength: (val: number) => void;
   setLightParam: <K extends keyof LightAdjustments>(key: K, val: LightAdjustments[K]) => void;
+  setToneParam: <K extends keyof ToneAdjustments>(key: K, val: ToneAdjustments[K]) => void;
   setColorParam: <K extends keyof ColorAdjustments>(key: K, val: ColorAdjustments[K]) => void;
   setHslParam: (band: HslColorKey, field: keyof HslBandAdjustment, val: number) => void;
   resetHslBand: (band: HslColorKey) => void;
@@ -995,6 +997,16 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       adjustments: {
         ...s.adjustments,
         light: { ...s.adjustments.light, [key]: val },
+      },
+    }));
+    scheduleDraftSave(get);
+  },
+
+  setToneParam: (key, val) => {
+    set((s) => ({
+      adjustments: {
+        ...s.adjustments,
+        tone: { ...s.adjustments.tone, [key]: val },
       },
     }));
     scheduleDraftSave(get);
