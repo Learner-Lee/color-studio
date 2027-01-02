@@ -247,6 +247,7 @@ test.describe('AI Color Grading Studio — Real WebGL2 GPU & E2E Verification', 
       ];
       adj.color_wheels.shadows = { hue: 200, saturation: 18, luminance: 0 };
       adj.details = {
+        ...adj.details,
         sharpness: 45,
         clarity: 28,
         texture: 22,
@@ -1699,5 +1700,246 @@ test.describe('AI Color Grading Studio — Real WebGL2 GPU & E2E Verification', 
       () => document.documentElement.scrollWidth <= window.innerWidth + 1,
     );
     expect(finalNoOverflow).toBe(true);
+  });
+
+  test('LUMA Stage L1 GPU optical pipeline: Filmic Shoulder, Shadow Toe, Optical Bloom tiling consistency, Anti-Oversharpen halo reduction, Color NR, and Monk skin-tone stability', async ({
+    page,
+  }, testInfo) => {
+    test.skip(testInfo.project.name !== 'desktop-chrome', 'GPU optical benchmark runs on desktop-chrome');
+
+    await page.goto('/');
+    await page.waitForSelector('[data-testid="studio-app"]');
+
+    const bench = await page.evaluate(async () => {
+      const api = window.__COLOR_STUDIO_ENGINE__!;
+      const w = 256;
+      const h = 256;
+      const src = document.createElement('canvas');
+      src.width = w;
+      src.height = h;
+      const ctx = src.getContext('2d')!;
+      const img = ctx.createImageData(w, h);
+
+      // Construct multi-region optical test chart:
+      // 1) Top-left (0..127, 0..127): Dark backdrop (20) with a bright lamp spot (252) at (50..74, 50..74) -> tests Optical Bloom!
+      // 2) Top-right (128..255, 0..127): Oversharpened smartphone step edge (70 -> 35 halo | 225 halo -> 180) at x=192 -> tests Anti-Oversharpen!
+      // 3) Bottom-left (0..127, 128..255): Flat washed-out gray shadow (52) + magenta/green high-ISO color noise on mid-gray (128) -> tests Shadow Toe & Color NR!
+      // 4) Bottom-right (128..255, 128..255): 10 Monk Skin Tone patches (MST-1..MST-10) + warm highlight strip -> tests Filmic Shoulder & Skin Stability!
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const i = (y * w + x) * 4;
+          let r = 128;
+          let g = 128;
+          let b = 128;
+
+          if (x < 128 && y < 128) {
+            const inLamp = x >= 50 && x < 74 && y >= 50 && y < 74;
+            r = g = b = inLamp ? 252 : 20;
+          } else if (x >= 128 && y < 128) {
+            let v = x < 192 ? 70 : 180;
+            if (x === 191) v = 30;
+            if (x === 192) v = 230;
+            r = g = b = v;
+          } else if (x < 128 && y >= 128) {
+            if (y < 192) {
+              // Flat washed-out Smart HDR shadow patch
+              r = g = b = 52;
+            } else {
+              // High-ISO magenta/green checkerboard chroma noise with constant luma ~128
+              const alt = (x + y) % 2 === 0 ? 1 : -1;
+              r = 128 + alt * 26;
+              g = 128 - alt * 12;
+              b = 128 + alt * 24;
+            }
+          } else {
+            if (y < 200) {
+              // 10 Monk Skin Tone patches across x = 128..248
+              const patchIdx = Math.min(9, Math.floor((x - 128) / 12));
+              const [sr, sg, sb] = api.MONK_SKIN_TONE_PATCHES_SRGB[patchIdx];
+              r = sr;
+              g = sg;
+              b = sb;
+            } else {
+              // Warm bright highlight block for Filmic Shoulder test
+              r = 242;
+              g = 190;
+              b = 140;
+            }
+          }
+          img.data[i] = r;
+          img.data[i + 1] = g;
+          img.data[i + 2] = b;
+          img.data[i + 3] = 255;
+        }
+      }
+      ctx.putImageData(img, 0, 0);
+
+      const glCanvas = document.createElement('canvas');
+      glCanvas.width = w;
+      glCanvas.height = h;
+      const backend = new api.WebGL2Backend(glCanvas);
+      backend.setSourceImage(src, w, h, 'srgb');
+
+      const tile = {
+        u0: 0,
+        v0: 0,
+        uSize: 1,
+        vSize: 1,
+        pixelWidth: w,
+        pixelHeight: h,
+        fullOutputWidth: w,
+        fullOutputHeight: h,
+      };
+      const defTr = api.createDefaultTransform();
+
+      const pxAt = (buf: Uint8ClampedArray, x: number, y: number): [number, number, number] => {
+        const o = (y * w + x) * 4;
+        return [buf[o], buf[o + 1], buf[o + 2]];
+      };
+
+      // 1) Default identity stays EXACT 0!
+      const idBuf = backend.renderToPixels(api.createDefaultAdjustments(), defTr, tile);
+      const idCmp = api.compareImageBuffers(idBuf, img.data);
+
+      // 2) Filmic Shoulder + Exposure push: compresses bright warm highlight below hard clip
+      const pushedNoFilmic = api.createDefaultAdjustments();
+      pushedNoFilmic.light.exposure_ev = 0.8;
+      const noFilmicBuf = backend.renderToPixels(pushedNoFilmic, defTr, tile);
+      const pushedWithFilmic = api.createDefaultAdjustments();
+      pushedWithFilmic.light.exposure_ev = 0.8;
+      pushedWithFilmic.tone.filmic_shoulder = 80;
+      const withFilmicBuf = backend.renderToPixels(pushedWithFilmic, defTr, tile);
+      const hiNoFilmic = pxAt(noFilmicBuf, 200, 225);
+      const hiWithFilmic = pxAt(withFilmicBuf, 200, 225);
+
+      // 3) Shadow Toe deepens flat Smart HDR shadow (52 -> lower) while preserving Monk skin tones
+      const toeAdj = api.createDefaultAdjustments();
+      toeAdj.tone.shadow_toe = 75;
+      toeAdj.tone.filmic_shoulder = 45;
+      toeAdj.color.vibrance = 22;
+      const toeBuf = backend.renderToPixels(toeAdj, defTr, tile);
+      const toeFlt = backend.renderToFloatPixels(toeAdj, defTr, tile);
+      const shadowDeepened = pxAt(toeBuf, 40, 160)[0];
+      const gradedSkinPatches8 = api.MONK_SKIN_TONE_PATCHES_SRGB.map((_, idx) =>
+        pxAt(toeBuf, 128 + idx * 12 + 6, 160),
+      );
+      const gradedSkinPatchesFlt = api.MONK_SKIN_TONE_PATCHES_SRGB.map((_, idx) => {
+        const o = (160 * w + (128 + idx * 12 + 6)) * 4;
+        return [toeFlt[o] * 255, toeFlt[o + 1] * 255, toeFlt[o + 2] * 255] as [number, number, number];
+      });
+      const skinStability = api.measureSkinToneStability(
+        api.MONK_SKIN_TONE_PATCHES_SRGB,
+        gradedSkinPatches8,
+      );
+      const skinStabilityFloat = api.measureSkinToneStability(
+        api.MONK_SKIN_TONE_PATCHES_SRGB,
+        gradedSkinPatchesFlt,
+      );
+
+      // 4) Optical Bloom radiates warm glow into dark pixels adjacent to bright lamp (e.g. x=44, y=62)
+      const bloomAdj = api.createDefaultAdjustments();
+      bloomAdj.details.bloom = 80;
+      const bloomBuf = backend.renderToPixels(bloomAdj, defTr, tile);
+      const bloomOutsideBefore = pxAt(idBuf, 44, 62)[0];
+      const bloomOutsideAfter = pxAt(bloomBuf, 44, 62)[0];
+
+      // 5) Anti-Oversharpen objectively lowers halo energy on oversharpened edge quadrant
+      const antiAdj = api.createDefaultAdjustments();
+      antiAdj.details.anti_oversharpen = 85;
+      const antiBuf = backend.renderToPixels(antiAdj, defTr, tile);
+      const extractQuad = (buf: Uint8ClampedArray, qx: number, qy: number) => {
+        const out = new Uint8ClampedArray(128 * 128 * 4);
+        for (let y = 0; y < 128; y++) {
+          for (let x = 0; x < 128; x++) {
+            const sIdx = ((qy + y) * w + (qx + x)) * 4;
+            const dIdx = (y * 128 + x) * 4;
+            out[dIdx] = buf[sIdx];
+            out[dIdx + 1] = buf[sIdx + 1];
+            out[dIdx + 2] = buf[sIdx + 2];
+            out[dIdx + 3] = 255;
+          }
+        }
+        return out;
+      };
+      const haloBefore = api.evaluateImageQualityMetrics(extractQuad(idBuf, 128, 0), 128, 128).haloEnergy;
+      const haloAfter = api.evaluateImageQualityMetrics(extractQuad(antiBuf, 128, 0), 128, 128).haloEnergy;
+
+      // 6) Color Denoise cleans magenta/green chroma speckles without changing luminance
+      const cnrAdj = api.createDefaultAdjustments();
+      cnrAdj.details.color_denoise = 85;
+      const cnrBuf = backend.renderToPixels(cnrAdj, defTr, tile);
+      const chromaSpread = (buf: Uint8ClampedArray) => {
+        const p = pxAt(buf, 60, 220);
+        return Math.max(p[0], p[1], p[2]) - Math.min(p[0], p[1], p[2]);
+      };
+      const chromaNoiseBefore = chromaSpread(idBuf);
+      const chromaNoiseAfter = chromaSpread(cnrBuf);
+
+      // 7) Tiled Export consistency with ALL L1 optical filters active simultaneously (Bloom + Local Contrast + Filmic + Anti-Oversharpen + Color NR)
+      const fullOptical = api.createDefaultAdjustments();
+      fullOptical.tone.filmic_shoulder = 45;
+      fullOptical.tone.shadow_toe = 35;
+      fullOptical.tone.local_contrast = 25;
+      fullOptical.details.bloom = 45;
+      fullOptical.details.anti_oversharpen = 35;
+      fullOptical.details.color_denoise = 30;
+      const singlePassOptical = backend.renderToPixels(fullOptical, defTr, tile);
+
+      const tiledExp = await api.exportGradedImageTiled(src, fullOptical, defTr, null, null, {
+        format: 'image/png',
+        quality: 1,
+        maxEdge: null,
+        preserveExif: false,
+        stripGps: false,
+        preserveIcc: false,
+        tileSize: 128, // forces 2x2=4 tiles across lamp & edges!
+      });
+      const bmp = await createImageBitmap(tiledExp.blob);
+      const cmpCanvas = document.createElement('canvas');
+      cmpCanvas.width = w;
+      cmpCanvas.height = h;
+      cmpCanvas.getContext('2d')!.drawImage(bmp, 0, 0);
+      bmp.close();
+      const tiledRgba = cmpCanvas.getContext('2d')!.getImageData(0, 0, w, h).data;
+      const tiledCmp = api.compareImageBuffers(singlePassOptical, tiledRgba);
+
+      backend.dispose();
+      return {
+        idMaxDiff: idCmp.maxAbsDiff,
+        hiNoFilmic,
+        hiWithFilmic,
+        shadowDeepened,
+        skinStability,
+        skinStabilityFloat,
+        bloomOutsideBefore,
+        bloomOutsideAfter,
+        haloBefore,
+        haloAfter,
+        chromaNoiseBefore,
+        chromaNoiseAfter,
+        tiledTileCount: tiledExp.tileCount,
+        tiledMeanDiff: tiledCmp.meanAbsDiff,
+        tiledMaxDiff: tiledCmp.maxAbsDiff,
+      };
+    });
+
+    expect(bench.idMaxDiff).toBe(0);
+    // Filmic shoulder keeps pushed highlight noticeably softer than unrolled push
+    expect(bench.hiWithFilmic[0]).toBeLessThan(bench.hiNoFilmic[0] - 8);
+    // Shadow toe anchors flat 52 shadow deeper while Monk skin tones stay hue-stable (float < 0.5 deg max, 8-bit < 2.5 deg mean)
+    expect(bench.shadowDeepened).toBeLessThan(46);
+    expect(bench.shadowDeepened).toBeGreaterThan(28);
+    expect(bench.skinStabilityFloat.maxHueDriftDeg).toBeLessThan(0.5);
+    expect(bench.skinStability.meanHueDriftDeg).toBeLessThan(2.5);
+    // Optical Bloom illuminates surrounding dark pixels
+    expect(bench.bloomOutsideAfter).toBeGreaterThan(bench.bloomOutsideBefore + 8);
+    // Anti-Oversharpen objectively reduces edge ringing halo energy
+    expect(bench.haloAfter).toBeLessThan(bench.haloBefore * 0.85);
+    // Color NR dramatically reduces chroma noise spread
+    expect(bench.chromaNoiseAfter).toBeLessThan(bench.chromaNoiseBefore * 0.45);
+    // 4-tile full optical multi-pass export matches single-pass preview with near-zero seam error
+    expect(bench.tiledTileCount).toBe(4);
+    expect(bench.tiledMeanDiff).toBeLessThan(0.8);
+    expect(bench.tiledMaxDiff).toBeLessThanOrEqual(4);
   });
 });

@@ -202,14 +202,17 @@ describe('Binary Metadata Writer, Format Sniffing, Prompt Engine & Histogram', (
         has_hdr_gain_map: true,
       },
     });
-    expect(pSmart).toContain('phase3-photo-video-v3');
+    expect(pSmart).toContain('luma-v4-optical');
     expect(pSmart).toContain('display-p3');
     expect(pSmart).toContain('HDR Gain Map');
-    // Phase 2 spatial convolution filters & Phase 3 input_profile are exposed
+    // Phase 2 spatial convolution filters, Phase 3 input_profile & LUMA Stage L1 optical controls
     expect(pSmart).toContain('clarity');
     expect(pSmart).toContain('texture');
     expect(pSmart).toContain('dehaze');
     expect(pSmart).toContain('denoise');
+    expect(pSmart).toContain('filmic_shoulder');
+    expect(pSmart).toContain('bloom');
+    expect(pSmart).toContain('anti_oversharpen');
     expect(pSmart).toContain('input_profile');
 
     const pVideo = buildAiPrompt({
